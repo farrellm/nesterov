@@ -1,0 +1,1728 @@
+# Nesterov — Design
+
+A convex optimization library in Haskell: a suite of solvers (interior-point, operator-splitting and
+other first-order methods, line-search methods for smooth problems, and specialized solvers), one
+front end that chooses among them, and a disciplined-convex-programming (DCP) modelling language
+whose rules are checked by GHC's type checker. The goals, in order, are **robustness** and
+**speed**.
+
+This document is the architecture: what to build, in what order, with which boundaries, and how each
+piece is tested. There is no code yet. When code exists and the two disagree, this document is the
+intent and the code is behind. [`PLAN.md`](./PLAN.md) breaks the milestones of §16 into single pull
+requests. The repository conventions are canopy's (`../canopy`), which are cassini's, on purpose, so
+that this project does not re-argue them (§2).
+
+The library is named for Yurii Nesterov, whose work runs through most of it: the theory of
+self-concordant barriers, the Nesterov–Todd scaling, and accelerated gradient methods (§20.2). The
+project is not affiliated with him.
+
+## 0. Scope and conventions
+
+### 0.1 What this covers
+
+| Part | Substance | § |
+| :--- | :--- | :--- |
+| Shape | The central decisions, the six packages, the pipeline | §1, §2 |
+| Prior art | Clarabel, OSQP, SCS, HiGHS, CVXPY, and what MOSEK does for robustness | §3 |
+| `nesterov-linalg` | Sparse and dense kernels: ordering, LDLᵀ, refinement, Krylov methods | §4 |
+| Problem forms | The conic form, the oracle form, cones, outcomes and certificates | §5 |
+| Robustness layer | Analysis, presolve, scaling, the dualizer, one verifier, fallback | §6 |
+| Solvers | Interior-point (§7), first-order and splitting (§8), smooth and line-search (§9), specialized (§10) | §7–§10 |
+| Front end | Classification, automatic solver selection, sessions | §11 |
+| `nesterov-dcp` | The typed DCP modelling language over `linear`'s vector spaces | §12 |
+| Type discipline | Where compile-time guarantees replace runtime checks, collected | §13 |
+| Plans | Testing, benchmarks, milestones, risks, decisions, future work | §14–§19 |
+| Sources | Algorithms, software, data, and attribution | §20 |
+
+### 0.2 What this does not cover
+
+Mixed-integer programming, nonconvex optimization, GPU execution, multi-threaded factorization,
+arbitrary-precision arithmetic, automatic differentiation of user functions, and bindings from other
+languages. Each is in §19 with what the design must not foreclose. Problems are finite-dimensional
+and deterministic, with `Double` data.
+
+### 0.3 Vocabulary and notation
+
+| Term | Meaning |
+| :--- | :--- |
+| **conic form** | The standard problem (P) below. Every modelled problem and every LP, QP, SOCP, SDP, exponential- and power-cone problem reduces to it. |
+| **oracle form** | A problem given by functions (value, gradient, optionally Hessian or proximal operator), not data (§5.2). |
+| **cone** | One of the primitive cones of §5.3. `K` is a Cartesian product of them, `K*` its dual. |
+| **certificate** | A vector that proves infeasibility of (P) or of (D) (§5.4). |
+| **outcome** | What a solve returns: a solution, a certificate, or a stop reason with the best iterate (§5.4). |
+| **original / working space** | The problem as given, and the problem after presolve, dualization and scaling (§6). Solvers see only the working space. |
+| **verifier** | The one piece of code that measures residuals in the original space and decides the reported status (§6.6). |
+| **atom** | A function the modelling language knows, with its curvature, sign and monotonicity (§12.3). |
+| **plan** | The front end's choice: a solver, its settings, its fallbacks, and the reasons (§11.3). |
+
+The conic form and its dual, with `P ⪰ 0` symmetric, `A ∈ ℝ^{m×n}`:
+
+```
+(P)  minimize    ½ xᵀP x + qᵀx            (D)  maximize   −½ xᵀP x − bᵀz
+     subject to  A x + s = b                   subject to P x + Aᵀz + q = 0
+                 s ∈ K                                    z ∈ K*
+```
+
+This is the form of Clarabel and SCS 3 (§3). Residuals, used throughout:
+
+```
+r_p = A x + s − b        r_d = P x + Aᵀz + q        gap = xᵀP x + qᵀx + bᵀz
+```
+
+### 0.4 Citations
+
+Sources are listed in §20 and cited as [Key]. Following canopy's rule (its §0.4), this document does
+not restate facts *about* sources. Where a source's content *is* the design (the homogeneous
+embedding, a termination test, the DCP composition rule) it is transcribed, because a pointer would
+not be implementable. §20.5 says which citations were checked against the source when this document
+was written and which are still to be checked (PLAN M0.9).
+
+---
+
+## 1. Architecture
+
+### 1.1 The central decisions
+
+**One conic form in the middle (D1).** Models, file formats and the raw API all produce (P); the
+interior-point, splitting and simplex solvers all consume it. A quadratic objective is kept as `P`,
+not rewritten as a second-order cone, because that is where Clarabel reports its largest advantage
+over solvers that rewrite it [Clarabel]. Smooth problems given by oracles are a second, smaller form
+(§5.2) with their own solvers (§9).
+
+**Robustness is a layer, not a property of each solver (D2).** Analysis, presolve, scaling,
+dualization, the termination definition, verification and fallback are written once (§6) and wrap
+every solver. A solver works on a well-scaled problem in the working space and reports a claim; the
+verifier checks the claim in the original space, and only the verifier's result is returned. This is
+the main lesson of §3.6: MOSEK's reliability is mostly what surrounds its interior-point method.
+
+**The interior-point method is the default (D3).** It is the most reliable method at high accuracy
+across problem classes, and it produces certificates. First-order methods are chosen when their
+advantages are needed: low accuracy, a sequence of related problems, or a factorization that will
+not fit in memory (§11.3).
+
+**The kernels are Haskell (D4).** Sparse LDLᵀ, ordering and the cone operations are written in
+Haskell over unboxed mutable arrays in `ST`, allocation-free per iteration, and gated on allocation
+in CI (§15). There is no C in the default build. A C or BLAS backend behind the same interface is a
+deferred decision with a measured trigger (D-deferred-1).
+
+**DCP is checked by the type checker (D5).** Curvature, sign, shape and the owning model are type
+indices of an expression, and the composition rule is a closed type family (§12). A program that is
+not DCP does not compile. A runtime-checked variant covers models whose structure depends on data.
+
+### 1.2 The pipeline
+
+```
+ nesterov-dcp model ─┐
+ MPS/QPS/CBF/SDPA ───┼─> Problem (original space)
+ raw data ───────────┘        │
+                              ▼
+                analyze ─> classify ─> plan            §6.1, §11
+                              │
+          presolve ─> dualize? ─> scale                §6.2–§6.4   (each records its inverse)
+                              │
+                              ▼   working space
+        IPM │ ADMM │ conic splitting │ PDHG │ simplex │ specialized     §7–§10
+                              │   claim: point or certificate
+                              ▼
+          unscale ─> undualize ─> postsolve            §6.5
+                              │
+                              ▼   original space
+              verify ─> outcome, or the next fallback  §6.6, §6.7
+```
+
+### 1.3 Packages, and the dependency rule
+
+```
+nesterov-prelude
+      │
+nesterov-linalg ──> nesterov ──┬──> nesterov-dcp
+                               ├──> nesterov-io
+                               └──> nesterov-bench (uses all)
+```
+
+A package depends only on packages to its left. Within `nesterov`, modules are layered and the
+layering is a lint rule (§2.6). §2.1 says why the packages split where they do.
+
+### 1.4 The shape of computation
+
+A solver is a **state machine over a preallocated workspace**:
+
+```haskell
+setup  :: Settings -> Working -> ST s (Either SetupError (Workspace s))
+step   :: Workspace s -> ST s StepResult        -- one iteration; allocates O(1)
+claim  :: Workspace s -> ST s Claim             -- current point or certificate, working space
+```
+
+Drivers own the loop. The pure driver runs `step` to a status or an iteration limit, and is a pure
+function of its inputs: the same problem and settings give the same bits. The `IO` driver adds a
+deadline, a cancellation callback and an iteration callback for logging; it is the pure driver's
+loop with those three checks between steps. Nothing in the library prints.
+
+Because iteration is `step`, three things come for free: a fallback can stop one solver and start
+another from its point (§6.7); a session can update data and continue (§11.4); and a test can assert
+on every intermediate state.
+
+---
+
+## 2. Repository and infrastructure
+
+Taken from canopy (`../canopy/DESIGN.md` §2 and `../canopy/CLAUDE.md`), with deviations stated.
+
+### 2.1 Packages
+
+A root `cabal.project` lists six packages, each in a directory of its own name:
+
+| Package | Holds | Depends on (beyond prelude) |
+| :--- | :--- | :--- |
+| `nesterov-prelude` | `Nesterov.Prelude`: relude through mixins (§2.3) | `relude` |
+| `nesterov-linalg` | `Nesterov.LinAlg.*`: vectors, CSC matrices, ordering, LDLᵀ, dense factorizations, Krylov methods (§4) | `vector`, `primitive` |
+| `nesterov` | `Nesterov.*`: problem forms, cones, the robustness layer, every solver, the front end (§5–§11) | `nesterov-linalg`, `vector`, `optics-core` |
+| `nesterov-dcp` | `Nesterov.DCP.*`: the modelling language (§12) | `nesterov`, `linear` |
+| `nesterov-io` | `Nesterov.IO.*`: MPS, QPS, CBF and SDPA readers and writers | `nesterov`, `bytestring` |
+| `nesterov-bench` | The benchmark harness and its executables (§15). Not published. | all of the above, `aeson` |
+
+**Why split there.** The trigger is dependency divergence, as in canopy (its §2.1). `linear` brings
+`lens` and its tree, which a user of the solvers should not pay for. The kernels have a second
+plausible consumer and no dependency on the problem forms. Readers are needed by benchmarks and by
+few users. The solvers are *not* split from each other: they share one dependency set and one
+problem type, and the front end needs all of them.
+
+### 2.2 Toolchain
+
+GHC 9.12.4, cabal 3.16.1.0, `default-language: GHC2024`, `base ^>=4.21.2.0`, ormolu 0.8.0.2, hlint
+3.10, doctest 0.25.0: canopy's exactly, so the projects share one installed toolchain. Python 3 for
+the check scripts and for the reference-solver harness (§15.4), which is never needed to build or
+test.
+
+### 2.3 The prelude
+
+`nesterov-prelude` is canopy-prelude's design: relude through `mixins`. Nothing is subtracted for
+`effectful`, which this project does not use (§2.7). Every consuming stanza carries:
+
+```cabal
+  build-depends:    base, nesterov-prelude, ...
+  mixins:
+    base hiding (Prelude),
+    nesterov-prelude (Nesterov.Prelude as Prelude)
+```
+
+D-deferred-2: whether the published libraries keep depending on `nesterov-prelude`.
+
+### 2.4 Warnings, extensions and optimization
+
+canopy's two `common` stanzas, copied into every `.cabal`, kept equal by
+`scripts/check-common-stanzas.sh` (canopy's):
+
+```cabal
+common warnings
+  ghc-options:
+    -Wall -Wcompat -Widentities -Wincomplete-record-updates
+    -Wincomplete-uni-patterns -Wmissing-export-lists -Wpartial-fields
+    -Wredundant-constraints -Wmissing-deriving-strategies -Wunused-type-patterns
+
+common extensions
+  default-extensions:
+    OverloadedRecordDot
+    OverloadedStrings
+    OverloadedLabels
+```
+
+CI adds `-Werror` from the command line. Per module, as needed: `StrictData` (every module that
+defines a record, §13.6), `TypeFamilies`, `DataKinds` (in GHC2024), `UndecidableInstances` (the
+type families of §12, which return `TypeError`), `MagicHash` and `UnboxedTuples` (kernels only).
+
+**Deviation: `-O2` in the library stanzas of `nesterov-linalg` and `nesterov`** (D6). canopy
+compiles libraries at cabal's default. Numeric kernels gain from `-O2`'s specialization and
+`-fspec-constr`, and a user who forgets a project-level flag would get a slow solver.
+
+### 2.5 Formatting and lint
+
+ormolu (never `--no-cabal`) and hlint, both checked in CI. `.hlint.yaml` passes the three extensions
+as `arguments`, since hlint does not read cabal files. Layering is an hlint `modules:` restriction
+with fixtures in `lint/fixtures/{reported,allowed}` and `lint/check-layering.sh`, copied from canopy
+with its traps (`within` is an allow-list, lists union across rules, `Foo.**` not `Foo.*`, and
+`Main` is trusted with nothing).
+
+### 2.6 Layering, enforced
+
+By module name, across packages:
+
+1. **`Nesterov.LinAlg.Internal.**` is private to `Nesterov.LinAlg.**`** (and its tests). These are
+   the only modules that may use unchecked indexing (rule 6).
+2. **Solvers do not see the original space.** `Nesterov.Solver.**` may not import
+   `Nesterov.Problem.Original`, `Nesterov.Presolve.**` or `Nesterov.Frontend.**`. A solver cannot
+   report an unverified result, because it cannot construct an `Outcome` (§13.2).
+3. **Solvers do not see each other.** `Nesterov.Solver.X.**` is imported only by itself,
+   `Nesterov.Frontend.**`, `Test.**` and `Bench.**`. Shared machinery lives in `Nesterov.Cone.**`,
+   `Nesterov.KKT.**` and `Nesterov.Solver.Common.**`.
+4. **`Nesterov.Verify` imports no solver, presolve or scaling module.** It is independent of what it
+   checks.
+5. **`Nesterov.DCP.Internal.**` is private to `Nesterov.DCP.**`.** It holds the untyped term and the
+   unchecked constructors, which are the modelling language's trusted kernel (§12.2).
+6. **Unchecked indexing only in `Internal` kernels.** `unsafeIndex`, `unsafeRead`, `unsafeWrite`
+   and their relatives are an hlint `functions:` restriction with `within` set to
+   `Nesterov.LinAlg.Internal.**` and `Nesterov.Cone.Internal.**`.
+7. **`Control.Lens.**` is banned everywhere.** `linear`'s lenses are van Laarhoven and are used
+   through optics' `lensVL`, as canopy does for `lsp-types` (its §2.7).
+
+### 2.7 House style
+
+- **Pure functions and `ST`. No effect system** (D7, a deviation). canopy uses `effectful` because
+  each subsystem has a real and a scripted interpreter. Here nothing does: a solver is a
+  deterministic function of its inputs, and the only effects are the clock, cancellation and a
+  logging callback, which the `IO` driver takes as three arguments (§1.4).
+- **`optics`, never `lens`.** Record dot to read, labels to update, as in canopy. Settings records
+  get labels with `makeFieldLabelsNoPrefix`.
+- Explicit export lists; `Internal` modules hold representations and their siblings the API.
+- No partial functions outside rule 6's kernels; no `unsafePerformIO`; no `error` for a condition
+  data can cause. A numerical failure is a value (§5.4).
+- Haddock on every export, with a 100% floor (`scripts/check-haddock.py`, canopy's). The Haddock of
+  every algorithmic module names its source by §20 key.
+- **Checked builds.** A cabal flag `checked` (off by default) replaces unchecked indexing with
+  checked indexing and turns on the kernels' internal assertions. CI runs every test suite twice,
+  with and without it.
+
+### 2.8 CI
+
+`.github/workflows/ci.yml`, canopy's structure, one GHC:
+
+1. `cabal build all --enable-tests --enable-benchmarks --ghc-options=-Werror`
+2. `cabal test` for every suite, then again with `-f checked`
+3. doctests for `nesterov-linalg`, `nesterov` and `nesterov-dcp`
+4. The should-not-compile fixtures of the modelling language (`scripts/check-dcp-rejects.sh`, §14.5)
+5. `hlint`, `lint/check-layering.sh`, `scripts/check-common-stanzas.sh`
+6. `ormolu --mode check $(git ls-files '*.hs')`
+7. `cabal haddock` with the coverage floor
+8. The allocation gate: each `tasty-bench` suite's CSV against its committed baseline, through
+   `scripts/check-allocation.py` (canopy's). Allocation is machine-independent; time is reported,
+   not gated.
+9. `scripts/check-notices.py`: every file whose header names an upstream source has a row in
+   `THIRD-PARTY-NOTICES.md`, and every row a file (§20.3).
+10. The regression corpus: the small problems under `nesterov/test/corpus/` must reach their
+    recorded status, objective and iteration count (§14.3).
+
+A **nightly** job fetches the pinned benchmark sets (§15.2), runs the full campaign and the
+reference solvers, and uploads the JSONL results. It does not gate merges; a regression there
+becomes an issue and a corpus case.
+
+**Renovate moves the workflow's actions and nothing else** (`.github/renovate.json`, canopy's D22):
+digest-pinned, grouped weekly, minor and patch automerged. Toolchain versions, Hackage bounds,
+benchmark-data pins (`bench/PINS`, sha256 per archive) and reference-solver pins
+(`bench/reference/requirements.txt`, hashed) move by hand, each in a commit that says why.
+
+### 2.9 Documentation surfaces
+
+canopy's rule: `DESIGN.md` for decisions, `PLAN.md` for steps, each directory's `CLAUDE.md` for
+local rules, `CHANGELOG.md` written as changes land, `THIRD-PARTY-NOTICES.md` for attribution.
+**A decision that changes changes this document in the same commit.** D-numbers and section numbers
+are cited from elsewhere; keep them stable. Deferred decisions are registered in §18.2 with
+triggers; a fired trigger gets an answer, not a deletion.
+
+---
+
+## 3. Prior art
+
+What each system is, and what this design takes from it. Licences and attribution are in §20.2.
+
+### 3.1 Clarabel
+
+An interior-point solver for (P) in Rust and Julia [Clarabel]. It handles the quadratic objective
+directly, embeds the problem homogeneously so that infeasibility is detected, supports the
+nonnegative, second-order, semidefinite, exponential, power and generalized power cones, decomposes
+sparse semidefinite cones chordally, and is generic in the floating-point type.
+
+**Taken:** the problem form (§0.3); the homogeneous embedding with `P` (§7.1); the quasidefinite KKT
+system with static and dynamic regularization and iterative refinement (§7.3), with its published
+default magnitudes as starting values; the two-tier tolerances, full and reduced (§6.6);
+equilibration with bounded scaling factors (§6.4). It is the **primary reference implementation**
+for §7 and the first comparison target in §15.
+
+### 3.2 OSQP
+
+An ADMM solver for `minimize ½xᵀPx + qᵀx subject to l ≤ Ax ≤ u` [OSQP]. Each iteration solves one
+quasidefinite system whose matrix does not change, so it is factored once; `ρ` is adapted from the
+ratio of the residuals; infeasibility is detected from the differences of successive iterates
+[Banjac19]; a polishing step guesses the active set and solves one more system for a high-accuracy
+solution.
+
+**Taken:** the algorithm of §8.1 whole, including termination relative to the magnitudes of the
+terms in each residual, `ρ` adaptation, polishing, warm starting and factorization reuse across
+parametric solves. Its `l ≤ Ax ≤ u` form is kept as a first-class cone (the box, §5.3) so that
+range constraints are not doubled.
+
+### 3.3 SCS
+
+An operator-splitting solver for (P) over a wide set of cones [SCS16, SCS21]. Version 3 applies
+Douglas–Rachford splitting to a homogeneous embedding of the problem as a linear complementarity
+problem, which handles `P` and returns certificates; Anderson acceleration [AA20] speeds up the
+fixed-point iteration; the linear system is solved directly (factor once) or by conjugate gradients.
+
+**Taken:** the algorithm of §8.2; the cone projections; the indirect (matrix-free) variant as the
+fallback for problems whose factorization does not fit in memory.
+
+### 3.4 HiGHS
+
+LP, convex QP and MIP [HiGHS]. For LP it has a dual revised simplex (the default), a primal simplex,
+two interior-point solvers (IPX, with basis preconditioning and conjugate gradients [IPX]; HiPO,
+with direct factorization of the augmented or normal equations [HiPO]) and PDLP. Interior-point
+solutions are crossed over to a basic solution. Its documentation states that PDLP on a CPU is
+unlikely to be competitive with interior-point or simplex, and that hot starts are possible only
+with simplex.
+
+**Taken:** the dual revised simplex as the LP method for warm starts and basic solutions (§10.5);
+crossover (§10.6); the choice between augmented system and normal equations as something the solver
+decides per problem (§7.3); the placement of PDLP as a method for scale, not a default (§11.3).
+HiGHS's MIP solver is the model for §19.1.
+
+### 3.5 CVXPY
+
+A modelling language [CVXPY]: DCP analysis [DCP], reduction to a cone program through a chain of
+rewritings [CVXPYRewriting], and a solver chosen by capability. Its documentation's table of which
+solver supports which cone is the capability model of §11.2. It chooses "the most specialized
+solver" for a problem class. Parametrized problems that follow DPP are canonicalized once and
+re-solved quickly [DPP].
+
+**Taken:** the DCP ruleset and atom library (§12.3); canonicalization by graph implementations
+(§12.6); DPP, here guaranteed by construction (§12.7); solver capability as data (§11.2). **Not
+taken:** the runtime-only analysis. §12 moves it into types and keeps a runtime check as the
+fallback.
+
+### 3.6 What MOSEK does for robustness
+
+MOSEK is closed source. This section rests on its documentation and its authors' papers (§20.2,
+"MOSEK"), and attributes nothing to it beyond them.
+
+1. **The homogeneous self-dual model.** MOSEK does not solve the problem directly; it finds a
+   solution of a homogeneous model in `(x, y, s, τ, κ)` whose solutions satisfy `τκ = 0`. If
+   `τ > 0`, the scaled point is optimal; if `κ > 0`, it is a certificate of primal or dual
+   infeasibility [AndersenHSD, AA00]. There is no phase one, no big-M, and no failure mode in which
+   an infeasible problem simply fails to converge. The conic and convex versions are [ART03] and
+   [AY98, AY99]; the certificates are studied in [Andersen00, Andersen01].
+2. **Feasibility and optimality arrive together.** In the homogeneous algorithm the primal residual,
+   dual residual and complementarity gap decrease at the same rate [AndersenHSD]. The documentation
+   draws the consequence: stopping early gives a point that is neither feasible nor optimal, and
+   relaxing one tolerance alone achieves little.
+3. **Termination is relative, and certificates are normalized.** Feasibility is measured against
+   `1 + ‖b‖∞` and `1 + ‖c‖∞`, the gap against the objective's magnitude, and an infeasibility
+   certificate must be small *relative to its own objective value* [MosekDoc §13.2–13.3]. So a
+   reported certificate is one that a third party can check.
+4. **A second chance at the end.** If the optimizer stalls, it tests the best iterate against the
+   same criteria with every tolerance multiplied by a "near" factor; if that passes, the solution
+   is still reported as optimal, and otherwise the status is unknown [MosekDoc §13.3]. A stall is
+   therefore not a failure, and an unknown status is reported as such.
+5. **Presolve.** Redundant constraints and fixed variables are removed [AA95]; an *eliminator*
+   substitutes out free and implied-free variables; a *linear dependency checker* removes dependent
+   equalities [Andersen95], which otherwise make the linear systems singular. Each can be switched
+   off, and the documentation is frank that the eliminator occasionally makes a problem harder and
+   that presolve tolerances can produce a false infeasibility on a badly posed model.
+6. **The dualizer.** Presolve chooses, by heuristics, whether to solve the primal or the dual of a
+   linear or conic problem (not a semidefinite one), and the user can override it [MosekDoc §13.1].
+7. **Scaling, with a stated caveat.** Rows and columns are scaled when the data is badly scaled.
+   Termination is tested on the scaled problem, so a solution can violate the original problem's
+   tolerances after unscaling [MosekDoc §13.1].
+8. **Linear algebra.** Dense columns are handled apart from the sparse factorization [KDA96].
+9. **Symmetric cones:** Nesterov–Todd scaling, a Mehrotra-type predictor–corrector adapted to the
+   cones, and linear algebra that exploits the structure of the second-order cone [ART03].
+10. **Nonsymmetric cones:** a primal–dual scaling after Tunçel and a higher-order corrector, so that
+    the exponential and power cones are solved with nearly the reliability of the symmetric ones
+    [DA22], with a complexity analysis in [BD22].
+11. **Ill-posed problems.** What a self-dual embedding returns when neither a solution nor a
+    certificate exists is characterized through facial reduction in [PFA17].
+12. **Basis identification.** After the interior-point method, an optimal basis is constructed and
+    cleaned up by simplex [AY96, Andersen99]. A basic solution is often more accurate than the
+    interior one, and it can warm-start a simplex.
+13. **Simplex set-backs.** The simplex optimizers count numerically unexpected events (singular
+    bases, lost feasibility, stalling) and abort past a limit, with documented remedies
+    [MosekDoc §13.2].
+14. **Diagnostics.** The log reports the range of the data's magnitudes; the documentation tells
+    modellers not to use large numbers for infinity, to avoid near-dependent constraints and
+    ill-posed feasible sets, and to compare the results of different optimizers, forms and thread
+    counts [MosekDoc "numerical issues"].
+
+**What this design takes from that list**, by number: the embedding (1, §7.1); one coupled
+tolerance preset instead of independent knobs (2, §6.6); relative termination and normalized
+certificates (3, §6.6); the reduced-tolerance second chance and an honest unknown (4, §6.6);
+presolve with the eliminator off by default until it is shown not to hurt, and a dependency check
+always on (5, §6.2); a dualizer (6, §6.3). **Item 7 is where this design departs:** termination is
+decided in the original space by the verifier, and a solver that satisfied its scaled test but not
+the original one is continued with tighter internal tolerances (§6.6). Dense columns (8, §7.3);
+NT scaling (9, §7.2); the Dahl–Andersen scaling and corrector (10, §7.2); a `Stalled` outcome that
+says which of the ill-posed cases the iterates indicate (11, §5.4); crossover (12, §10.6); set-back
+counting generalized to every solver as the trigger for fallback (13, §6.7); a problem analyzer that
+runs before every solve and returns warnings as data (14, §6.1).
+
+### 3.7 Others consulted
+
+ECOS [ECOS] (the sparse expansion of the second-order cone in the KKT matrix; the exponential cone
+in a small solver), CVXOPT [CVXOPT] (Nesterov–Todd scalings in code-ready form), QDLDL [OSQP] (the
+LDLᵀ of §4.3), COSMO [COSMO] (chordal decomposition with clique merging), Hypatia [Hypatia] (generic
+cones through barrier oracles, §19.6), PDLP [PDLP, PDLP25] and cuPDLPx [cuPDLPx] (§8.3), QPALM,
+ProxQP, PIQP and DAQP [QPALM, ProxQP, PIQP, DAQP] (§10.1, §19.7), Ipopt [Ipopt] (inertia correction).
+On Hackage there is no conic solver, DCP language or sparse LDLᵀ. `optimization` and
+`numeric-optimization` cover unconstrained smooth methods, and the latter wraps L-BFGS in C; neither
+is a dependency.
+
+---
+
+## 4. `nesterov-linalg` — the kernels
+
+### 4.1 Representations
+
+- **Vectors** are `Data.Vector.Storable.Vector Double`, and mutable workspaces their `MVector`
+  (D8). Storable, not unboxed or `PrimArray`, because the memory is pinned: a BLAS or CHOLMOD
+  backend (D-deferred-1) can then take a pointer without a copy.
+- **Sparse matrices** are compressed sparse column: `colPtr`, `rowIdx`, `values`, with sorted row
+  indices and no duplicates, guaranteed by the constructor. Symmetric matrices store the upper
+  triangle. A builder turns triplets into CSC and sums duplicates.
+- **Dimensions are phantom indices where it is cheap** (§13.3): `Csc r c`, `Vec n`, with `r`, `c`
+  and `n` type-level tags introduced by a rank-2 `withProblem`, so that `A x` with a wrong-length `x`
+  is a type error inside the library. The public API is untagged and validated once (§5.1).
+- **Linear operators.** `LinOp` is a record of `apply`, `applyTranspose` and dimensions, in `ST`,
+  writing into a caller's buffer. CSC matrices, scaled matrices and user-supplied operators are all
+  `LinOp`s, which is what the matrix-free solvers take (§8.2, §8.3).
+
+### 4.2 Ordering and symbolic analysis
+
+Approximate minimum degree [AMD] on the pattern of the KKT matrix, with dense rows removed first
+and ordered last. Then the elimination tree and the column counts of `L` [DavisBook ch. 4], which
+give `nnz(L)` and the flop count *before any numeric work*. The front end uses those two numbers to
+decide whether a direct method fits in the memory budget (§11.3), which makes automatic selection
+cheap and exact where other systems guess from `n` and `nnz(A)`.
+
+### 4.3 LDLᵀ for quasidefinite matrices
+
+A symmetric matrix `[[H, Aᵀ], [A, −G]]` with `H`, `G` positive definite is quasidefinite: it has an
+LDLᵀ factorization with diagonal `D` for *every* symmetric permutation, so the ordering can be
+chosen for sparsity alone and no numerical pivoting is needed [Vanderbei95]. The factorization is
+QDLDL's up-looking algorithm (§20.3), over the elimination tree, with:
+
+- **Known signs.** The caller passes the expected sign of each pivot (`+` for the `H` block, `−`
+  for the `G` block). Factorization never fails; a pivot of the wrong sign or of magnitude below a
+  threshold is replaced by `±δ` and counted (dynamic regularization, §7.3).
+- **Refactorization in place.** The symbolic structure is computed once per pattern. A numeric
+  refactorization with new values writes into the same arrays and allocates nothing.
+- **Partial refactorization.** When only some columns change (the `G` block between interior-point
+  iterations, `ρ` in ADMM), only their descendants in the elimination tree are recomputed.
+
+Triangular solves, and **iterative refinement** against the unregularized matrix with a stalling
+test: refinement stops when the residual norm stops falling by a set factor, not only at an
+iteration cap. The refined residual norm is returned, so the caller knows how good its direction is.
+
+A supernodal factorization, which makes a factorization fast on problems with dense fronts, is
+D-deferred-3.
+
+### 4.4 Dense kernels
+
+For semidefinite cones and small dense problems: Cholesky, LDLᵀ with Bunch–Kaufman pivoting, QR by
+Householder reflections, and the symmetric eigendecomposition (tridiagonalization, then implicit QL)
+[GVL]. These are written for matrices of dimension up to a few hundred. LAPACK for larger ones is
+part of D-deferred-1.
+
+### 4.5 Krylov methods
+
+Conjugate gradients with a diagonal preconditioner for the reduced system `P + σI + ρAᵀA`, MINRES
+for the indefinite KKT system, and LSQR/LSMR [LSQR, LSMR] for least squares. Each takes a `LinOp`,
+a tolerance that the outer solver tightens as it converges, and a warm start.
+
+### 4.6 Rules for kernel code
+
+1. A kernel takes its workspace as an argument and allocates nothing. Each has a `tasty-bench`
+   benchmark, and the CI gate (§2.8 step 8) fails the build if it starts allocating.
+2. Monomorphic in `Double`. Genericity in the scalar is D-deferred-4.
+3. No type-class dispatch in an inner loop. Cones are a sum type matched once per block (§5.3).
+4. Deterministic: sums are taken in index order, and there is no parallelism, so results are
+   reproducible bit for bit (§14.3 depends on this).
+5. Non-finite values are detected at the kernel's exit (one pass), reported as a value, and never
+   propagated into an iterate.
+
+---
+
+## 5. Problem forms
+
+### 5.1 The conic form
+
+```haskell
+data Problem = Problem
+  { p     :: SymCsc          -- upper triangle; may be empty
+  , q     :: Vector Double
+  , a     :: Csc
+  , b     :: Vector Double
+  , cones :: [Cone]          -- dimensions sum to the rows of a
+  }
+
+mkProblem :: ProblemData -> Either ProblemError Problem
+```
+
+`Problem`'s constructor is not exported. `mkProblem` checks dimensions, that every value is finite,
+that `P`'s storage is upper-triangular, and that the cone dimensions cover the rows; it replaces
+bounds beyond `±1e20` by infinite ones and reports that it did (§3.6 item 14). After it, no solver
+re-validates. Convexity of `P` is not decidable cheaply and is not assumed: the factorization's
+sign check detects an indefinite `P` and the outcome says so (`NotConvex`, §5.4).
+
+Convenience constructors build (P) from the common forms: `lp` (`min cᵀx, Ax = b, l ≤ x ≤ u`),
+`qp` (`l ≤ Ax ≤ u`, OSQP's form), `socp`, `sdp`. They are the only place those forms exist.
+
+### 5.2 The oracle form
+
+```haskell
+data Smooth = Smooth
+  { dim       :: Int
+  , valueGrad :: forall s. MVec s -> MVec s -> ST s Double   -- x, gradient out; returns f(x)
+  , hessian   :: Maybe HessianOracle                         -- explicit, or Hessian-vector products
+  }
+
+data Composite = Composite { smooth :: Smooth, simple :: Simple }
+```
+
+`minimize f(x) + g(x)`, with `f` smooth and convex and `g` a `Simple` term: nothing, a box, or a
+function with a known proximal operator (§9.4). The oracle writes into the caller's buffer, so that
+a line search evaluating it twenty times allocates nothing.
+
+### 5.3 Cones
+
+| Cone | Definition | Symmetric | Dual |
+| :--- | :--- | :--- | :--- |
+| `Zero n` | `{0}ⁿ` (equalities) | — | free |
+| `NonNeg n` | `ℝⁿ₊` | yes | self |
+| `Box l u` | `{(t, v) : t·l ≤ v ≤ t·u}` | no | closed form |
+| `SecondOrder n` | `{(t, v) : ‖v‖₂ ≤ t}` | yes | self |
+| `Psd k` | `k×k` positive semidefinite, scaled upper triangle | yes | self |
+| `Exponential` | closure of `{(x, y, z) : y·e^{x/y} ≤ z, y > 0}` | no | closed form |
+| `Power α` | `{(x, y, z) : x^α y^{1−α} ≥ ‖z‖, x, y ≥ 0}` | no | closed form |
+| `GenPower α k` | the power cone with `α ∈ Δ` and `z ∈ ℝᵏ` | no | closed form |
+
+`Cone` is a plain sum type. A product cone is laid out as offsets into one vector, and every cone
+operation is a loop over blocks with one `case` per block. Each cone provides, for the solvers that
+need it:
+
+| Operation | Used by |
+| :--- | :--- |
+| degree, the central point, interior tests for `s` and `z` | IPM |
+| the scaling update and products with the scaling matrix | IPM (§7.2) |
+| the maximum step to the boundary | IPM |
+| barrier value, gradient and Hessian product (nonsymmetric cones) | IPM |
+| Euclidean projection onto `K`, and onto `K*` by Moreau's identity | ADMM, splitting, the verifier |
+| distance to the cone | the verifier (§6.6) |
+
+Projections onto the exponential and power cones have no closed form; they are computed by a
+safeguarded Newton iteration on one scalar, to machine precision [SCS16, Parikh14].
+
+### 5.4 Outcomes
+
+A solve returns evidence, not a status code next to arrays that may or may not mean something:
+
+```haskell
+data Outcome
+  = Solved            Accuracy Solution Measures
+  | PrimalInfeasible  Accuracy PrimalCertificate Measures   -- z with Aᵀz = 0, z ∈ K*, bᵀz < 0
+  | DualInfeasible    Accuracy DualCertificate Measures     -- x with Px = 0, −Ax ∈ K, qᵀx < 0
+  | Stopped           StopReason BestIterate Measures
+
+data Accuracy   = Full | Reduced
+data StopReason = IterationLimit | TimeLimit | Cancelled | Stalled Indication
+                | NumericalFailure | NotConvex | InsufficientMemory
+```
+
+- A `Solution` holds `x`, `s`, `z` and both objective values. There is no way to read an `x` from
+  an infeasible outcome except by matching on `Stopped` and taking the `BestIterate`, whose type
+  says what it is.
+- `Measures` are the verifier's numbers in the original space: the three residual norms, the cone
+  distances, the gap, and the tolerances they were tested against (§6.6).
+- `Stalled` carries what the iterates indicate when neither a solution nor a certificate was
+  reached: `τ` and `κ` both tending to zero suggests an ill-posed problem (feasible but with no
+  attained optimum, or weakly infeasible [PFA17]).
+- Every outcome carries a `Report`: the plan (§11.3), each solver run with its iteration count and
+  time, the fallbacks taken, and the analyzer's warnings (§6.1).
+
+---
+
+## 6. The robustness layer
+
+Everything here is written once and wraps every solver for the conic form.
+
+### 6.1 Analysis
+
+Before anything else, one pass over the data computes: dimensions and nonzero counts; the range of
+magnitudes in `P`, `q`, `A` and `b`, by block; empty, singleton, duplicate and dense rows and
+columns; bounds that look like stand-ins for infinity. It returns `[Warning]`, each a constructor
+with its numbers, never a string. The analysis feeds classification (§11.1), scaling (§6.4) and the
+report. This is MOSEK's problem analyzer (§3.6 item 14), run always, because the cost is one pass
+and the alternative is a user who cannot tell a bad model from a bad solver.
+
+### 6.2 Presolve
+
+Reductions, each with an inverse that restores primal and dual values [AA95, Achterberg20]:
+
+| Reduction | Default |
+| :--- | :--- |
+| Remove empty rows and columns; detect trivial infeasibility and unboundedness | on |
+| Remove fixed variables; turn singleton rows into bounds | on |
+| Remove duplicate rows; tighten ranges | on |
+| Remove linearly dependent equalities (rank-revealing sparse elimination) [Andersen95] | on |
+| Bound tightening and forcing constraints (linear rows only) | on |
+| Eliminate free and implied-free column singletons | on |
+| The general eliminator (substituting out free variables with more than one entry) | **off** |
+
+Presolve is a list of `Reduction` values pushed on a stack; postsolve pops them. A reduction that
+would create fill or a pivot smaller than a tolerance is skipped. A presolve that concludes
+infeasibility produces a *certificate in the original space*, checked by the verifier like any
+other; if the certificate fails verification, presolve is abandoned and the unpresolved problem is
+solved. So a presolve tolerance can cost time but cannot produce a false infeasibility (§3.6 item
+5 describes how it can in MOSEK).
+
+The eliminator is off until the benchmarks show it helps without hurting (D-deferred-5).
+
+### 6.3 The dualizer
+
+For problems with linear and second-order cones, the dual of (P) is formed when the estimated
+factorization cost of the dual's KKT system is lower, by the symbolic analysis of §4.2 applied to
+both. Typical case: many more constraints than variables after slack variables are counted.
+Dualization is one more invertible transformation on the stack. It is not applied to semidefinite
+problems, or when `P ≠ 0`.
+
+### 6.4 Scaling
+
+Ruiz equilibration [Ruiz01] of the KKT matrix `[[P, Aᵀ], [A, 0]]`: diagonal `D` and `E` with
+`P̂ = DPD`, `Â = EAD`, iterated a fixed number of times, with factors clamped to `[10⁻⁴, 10⁴]`, and a
+scalar for the objective. `E` must commute with the cone: one factor per second-order, semidefinite,
+exponential or power block. The scaling is skipped when the analysis finds the data already
+equilibrated.
+
+Scaled and original quantities have different types (§13.1), so a residual of the working problem
+cannot be compared with a tolerance of the original one by accident.
+
+### 6.5 The transformation stack
+
+Presolve, dualization and scaling each implement:
+
+```haskell
+forward  :: Problem space -> (Problem space', Inverse space' space)
+backward :: Inverse space' space -> Claim space' -> Claim space      -- points and certificates
+```
+
+A `Claim` is a primal–dual point or a certificate. `backward` must map both, including the dual
+values of removed rows and the reduced costs of removed columns. A property test requires that
+`backward` of an exact solution of the transformed problem is an exact solution of the original
+(§14.2).
+
+### 6.6 One termination definition, one verifier
+
+All solvers answer to the same tests, evaluated in the original space:
+
+```
+‖r_p‖∞ ≤ ε_abs + ε_rel · max(‖Ax‖∞, ‖s‖∞, ‖b‖∞)
+‖r_d‖∞ ≤ ε_abs + ε_rel · max(‖Px‖∞, ‖Aᵀz‖∞, ‖q‖∞)
+|gap|  ≤ ε_abs + ε_rel · max(|½xᵀPx + qᵀx|, |½xᵀPx + bᵀz|)
+dist(s, K) ≤ ε_abs + ε_rel·‖s‖∞        dist(z, K*) ≤ ε_abs + ε_rel·‖z‖∞
+```
+
+A primal infeasibility certificate `z`, normalized so that `bᵀz = −1`, must satisfy
+`‖Aᵀz‖∞ ≤ ε_inf` and `dist(z, K*) ≤ ε_inf`. A dual infeasibility certificate `x`, normalized so that
+`qᵀx = −1`, must satisfy `‖Px‖∞ ≤ ε_inf` and `dist(−Ax, K) ≤ ε_inf`.
+
+- **Tolerances are a preset, not five knobs** (§3.6 item 2): `High` (`ε = 10⁻⁸`, the default),
+  `Medium` (`10⁻⁶`), `Low` (`10⁻⁴`), or `Custom`. Each preset has a **reduced** tier (for `High`,
+  Clarabel's reduced values), used only for the second chance below.
+- **The verifier decides.** A solver stops on its own cheap, scaled test and returns a claim. The
+  claim is mapped back (§6.5) and measured. If it passes, the outcome is `Solved Full`. If it fails
+  only because of unscaling, the solver is resumed with its internal tolerance tightened by the
+  observed ratio, a bounded number of times. This closes the gap of §3.6 item 7.
+- **The second chance.** When a solver stops without passing (a stall, a limit, a numerical
+  failure), its best iterate is measured against the reduced tier. Passing gives `Solved Reduced`;
+  failing gives `Stopped` with the measures. An outcome never says more than was measured.
+- The verifier shares no code with the solvers beyond the matrix–vector product and the cone
+  distance (§2.6 rule 4), and it is the most heavily tested module in the library.
+
+### 6.7 Set-backs and fallback
+
+Every solver counts **set-backs**, generalizing §3.6 item 13: a regularized pivot, a refinement that
+did not reach its tolerance, a step length below a threshold, a non-finite value caught at a
+kernel's exit, an iterate leaving the cone, a residual that rose. Each has a local remedy tried
+first (§7.5). Past a limit, the solver stops with its best iterate and the front end moves to the
+plan's next entry (§11.3), warm-started where the next solver can use the point. The report records
+every set-back and every fallback. A user sees one `Outcome`; a developer sees why.
+
+---
+
+## 7. Interior-point solver
+
+The default solver for the conic form. Primary references: [Clarabel] for the whole, [CVXOPT] and
+[ART03] for the symmetric cones, [DA22] and [ChenGoulart] for the nonsymmetric ones, [Mehrotra92]
+and [WrightPD] for the predictor–corrector.
+
+### 7.1 The homogeneous embedding
+
+Find `(x, z, s, τ, κ)` with
+
+```
+P x + Aᵀz + q τ = 0
+A x + s − b τ   = 0
+−(xᵀP x)/τ − qᵀx − bᵀz = κ
+(s, z) ∈ K × K*,   τ, κ ≥ 0,   sᵀz = 0,   τκ = 0
+```
+
+If `τ > 0`, `(x, s, z)/τ` solves (P) and (D). If `κ > 0`, then `bᵀz < 0` gives a primal
+infeasibility certificate or `qᵀx < 0` a dual one. This is the embedding of [AY99] and [SCS21]
+specialized to (P) as in [Clarabel]; for `P = 0` it is the model of §3.6 item 1.
+
+### 7.2 Scalings and the step
+
+- **Symmetric cones:** the Nesterov–Todd scaling `W` with `Wᵀ⁻¹s = Wz = λ` [NT97, NT98], computed
+  as in [CVXOPT]: diagonal for `NonNeg`, a hyperbolic Householder form for `SecondOrder`, and for
+  `Psd` from two Cholesky factors and one SVD.
+- **Nonsymmetric cones:** the dual scaling `H = μ ∇²f*(z)` as the baseline, and the primal–dual
+  scaling of [DA22] (a quasi-Newton update of the dual scaling that satisfies both secant
+  equations) as the default once implemented, because it is what makes the higher-order corrector
+  effective.
+- **Predictor–corrector** [Mehrotra92]: an affine step, the centering parameter `σ = (1 − α_aff)³`,
+  then a combined step with the second-order correction (for nonsymmetric cones, the third-order
+  correction of [DA22]). The two steps share one factorization.
+- **Step length:** the largest step keeping `(s, z, τ, κ)` in the cone, times 0.99. With
+  nonsymmetric cones a backtracking search additionally keeps the iterate in a neighbourhood of the
+  central path.
+- **Initial point:** for symmetric cones, the least-squares point of [CVXOPT], shifted into the
+  cone; with nonsymmetric cones present, the central point of each cone and `τ = κ = 1`.
+- **`Box` cones** are handled as two nonnegative blocks sharing a row of `A`, without doubling it.
+
+### 7.3 The linear system
+
+Each iteration solves, for two right-hand sides,
+
+```
+[ P + εI      Aᵀ    ] [Δx]   [r₁]
+[   A     −(H + εI) ] [Δz] = [r₂]            H = WᵀW  (block diagonal by cone)
+```
+
+and recovers `Δτ`, `Δs`, `Δκ` by back-substitution. The matrix is quasidefinite, so §4.3 applies:
+one ordering for the whole solve, signs known in advance.
+
+- **Static regularization** `ε` makes the matrix quasidefinite when `P` is singular or `A` is
+  rank-deficient. **Dynamic regularization** replaces a bad pivot. **Iterative refinement** then
+  solves the *unregularized* system to a relative tolerance, so regularization costs iterations of
+  refinement, not accuracy. Starting magnitudes are Clarabel's published defaults (§3.1).
+- **Second-order cones** keep the matrix sparse: `H` for a cone of dimension `k` is diagonal plus
+  rank two, and is expanded with two extra rows and columns instead of a dense `k×k` block [ECOS].
+- **Dense columns** of `A` are split off and handled by a Schur complement [KDA96].
+- **Normal equations** `A H⁻¹ Aᵀ` are used instead when `P = 0`, all cones are `NonNeg`, and the
+  symbolic analysis says they are cheaper (§3.4).
+- **Semidefinite cones** contribute dense blocks. A sparse aggregate pattern is decomposed
+  chordally into smaller cones with equality constraints between overlaps, with clique merging
+  [VA15, COSMO], and the dual is completed afterwards.
+
+### 7.4 Termination inside the solver
+
+On the scaled problem, the tests of §6.6 for `(x, s, z)/τ`, and the certificate tests for the
+unnormalized iterate when `κ/τ` is large. These are a cheap proxy; the verifier decides (§6.6).
+
+### 7.5 Local remedies
+
+Tried in order before a set-back is escalated (§6.7): refine again against a refactorization with
+larger static regularization; shorten the step (0.99 → 0.9 → 0.5); recentre with a pure centering
+step; restart the scaling from the dual scaling (nonsymmetric cones); restart from the current point
+re-centred. Each remedy is recorded.
+
+---
+
+## 8. First-order and splitting solvers
+
+Chosen for low accuracy, parametric sequences, and problems too large to factor (§11.3). They
+converge linearly at best, so `High` accuracy from them is reached through polishing or not at all.
+
+### 8.1 ADMM for quadratic programs
+
+OSQP's algorithm [OSQP] for problems whose cones are `Zero`, `NonNeg` and `Box`. Per iteration: one
+solve with the matrix `[[P + σI, Aᵀ], [A, −ρ⁻¹I]]`, a projection onto the box, and a dual update.
+
+- The matrix is constant, so it is factored once. `ρ` is a vector, larger on equality rows, and is
+  adapted from the ratio of the scaled residuals; a change refactors numerically (in place, §4.3).
+- **Indirect variant:** conjugate gradients on `P + σI + ρAᵀA`, warm-started, when the
+  factorization does not fit.
+- **Infeasibility** from the differences of successive iterates [Banjac19], normalized as in §6.6.
+- **Polishing:** guess the active constraints from the dual signs, solve the equality-constrained
+  QP on them with refinement, and accept the result only if the verifier prefers it.
+- **Warm start and parametric solves:** `q`, `b`, `l`, `u` change without refactoring; a value
+  change in `P` or `A` refactors numerically only.
+
+### 8.2 Splitting for cone programs
+
+SCS 3's algorithm [SCS21]: Douglas–Rachford splitting on the homogeneous embedding of (P) as a
+linear complementarity problem. Per iteration: one solve with `[[P + ρ_x I, Aᵀ], [A, −ρ_y⁻¹I]]`
+(factored once, or conjugate gradients), and one projection onto `K` (§5.3). It supports every cone,
+returns certificates through the embedding, and is accelerated by Anderson acceleration with the
+safeguards of [AA20]. The dual scale is adapted as in §8.1. This is the solver for large
+semidefinite problems at `Low` accuracy and the universal fallback: it needs only projections and
+products, so it runs when everything else has failed.
+
+### 8.3 Primal–dual hybrid gradient
+
+For linear programs (and, as an extension, QPs) too large to factor: matrix-free, with products by
+`A` and `Aᵀ` only. The base iteration is [ChambollePock]; what makes it practical is the set of
+enhancements in PDLP [PDLP, PDLP25]: diagonal preconditioning, adaptive step sizes, a primal weight
+balancing the two residuals, adaptive restarts, and infeasibility detection from the iterates. The
+restarted Halpern variant with reflection [cuPDLPx] replaces the averaging scheme. Feasibility
+polishing gives a feasible point early when optimality at `Low` accuracy is enough.
+
+It is implemented last among the three and is never a default on problems that can be factored
+(§3.4).
+
+---
+
+## 9. Smooth solvers and line search
+
+For the oracle form (§5.2).
+
+### 9.1 Line searches
+
+| Search | Guarantees | Used by |
+| :--- | :--- | :--- |
+| Backtracking (Armijo) [NW ch. 3] | sufficient decrease | Newton, proximal gradient |
+| Moré–Thuente [MoreThuente] | strong Wolfe, by safeguarded cubic interpolation | L-BFGS, nonlinear CG |
+| Hager–Zhang [HagerZhang] | approximate Wolfe, accurate near the minimizer | L-BFGS at tight tolerances |
+| Exact, for quadratics | closed form | CG, quadratic models |
+
+A line search is a state machine too: it asks for one evaluation at a time and returns a step or a
+reason (`StepTooSmall`, `NotADescentDirection`, `MaxEvaluations`), which is a set-back (§6.7).
+
+### 9.2 Methods
+
+| Method | For | Source |
+| :--- | :--- | :--- |
+| Gradient descent, with Nesterov acceleration and adaptive restart | a baseline, and cheap gradients | [Nesterov83, Restart] |
+| Nonlinear conjugate gradients | large `n`, no memory for pairs | [HagerZhang] |
+| L-BFGS (two-loop recursion) | the default without a Hessian | [LBFGS] |
+| L-BFGS-B | box constraints | [LBFGSB] |
+| Newton with a modified Cholesky factorization | explicit Hessians, small or sparse | [NW ch. 3], [BV ch. 9] |
+| Newton–CG (truncated) | Hessian–vector products only | [NW ch. 7] |
+| Newton with equality constraints, infeasible start | `Ax = b` | [BV ch. 10] |
+
+### 9.3 Termination
+
+Gradient norm relative to its initial value and to `1 + |f|`; for constrained variants the norm of
+the projected gradient or of the KKT residual. A stop on a small step or a small decrease is
+reported as `Stalled`, not as success.
+
+### 9.4 Proximal methods
+
+Proximal gradient and FISTA [FISTA] with backtracking and adaptive restart [Restart], for
+`f + g` with `g` from a library of proximal operators [Parikh14]: `ℓ₁`, `ℓ₂`, `ℓ∞`, the elastic net,
+indicator functions of boxes, simplices, balls and each cone of §5.3, and their compositions with
+scaling and translation. The cone projections are §5.3's.
+
+---
+
+## 10. Specialized solvers
+
+Each solves one structure much faster than a general method. The front end selects them by
+recognizing the structure (§11.1); none is needed for correctness.
+
+| # | Solver | Structure | Method |
+| :--- | :--- | :--- | :--- |
+| 10.1 | Dual active set | Small dense strictly convex QP, especially warm-started sequences | [GoldfarbIdnani], with [DAQP]'s recursive LDLᵀ updates |
+| 10.2 | Linear solve | Unconstrained or equality-constrained QP | One LDLᵀ of the KKT matrix (§4.3), refined |
+| 10.3 | Least squares | `min ‖Ax − b‖₂`, optionally with equalities or Tikhonov term | Sparse normal equations or QR; LSMR when matrix-free |
+| 10.4 | Structured regression | Nonnegative least squares; lasso and elastic net | [LawsonHanson]; coordinate descent with screening [Glmnet] |
+| 10.5 | Dual revised simplex | LP needing a basic solution or a warm start from a basis | [HiGHS, Maros]: sparse LU with updates, dual steepest edge, bound flipping |
+| 10.6 | Crossover | An interior LP solution to a basic one | [AY96] |
+| 10.7 | Scalar and projection problems | One-dimensional minimization; projection onto a simplex or ball | Brent's method; sorting-based projections |
+
+The simplex (10.5) is the largest item in the library after the interior-point method and is
+scheduled late (§16). It is in scope because basic solutions, exact warm starts and the
+reoptimization that mixed-integer programming needs (§19.1) all depend on it.
+
+---
+
+## 11. The front end
+
+### 11.1 Classification
+
+From the analysis (§6.1) and the cones:
+
+- the **class**: LP, QP, SOCP, SDP, exponential/power, mixed, in the lattice of §11.2;
+- **structure**: no constraints; equalities only; bounds only; strictly convex `P`; least-squares
+  form (recognized from `P = AᵀA` when the problem comes from the modelling language, which knows
+  it built a sum of squares, §12.6);
+- **size**: `n`, `m`, nonzeros, and from the symbolic analysis the predicted `nnz(L)` and flops;
+- the **request**: accuracy preset, whether duals, certificates or a basic solution are required,
+  a warm start if given, a time limit, a memory budget.
+
+### 11.2 Capabilities
+
+Each solver declares what it can do, as data, in the manner of CVXPY's solver table (§3.5):
+
+| Solver | LP | QP | SOC | PSD | Exp/Pow | Certificates | Warm start | High accuracy | Matrix-free |
+| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| Interior point (§7) | ● | ● | ● | ● | ● | ● | — | ● | — |
+| ADMM (§8.1) | ● | ● | — | — | — | ● | ● | by polishing | ● |
+| Conic splitting (§8.2) | ● | ● | ● | ● | ● | ● | ● | — | ● |
+| PDHG (§8.3) | ● | ○ | — | — | — | ● | ● | — | ● |
+| Dual simplex (§10.5) | ● | — | — | — | — | ● | ● (basis) | ● | — |
+| Active set (§10.1) | ● | ● | — | — | — | ● | ● | ● | — |
+
+A test asserts that each solver solves a small instance of every class it claims (§14.4).
+
+### 11.3 Selection
+
+`plan :: Request -> Classified -> Plan` is a pure, total function. A `Plan` is an ordered list of
+(solver, settings) with the **reason** for each, so `explain` can print why. Rules, first match
+first:
+
+| # | If | Then | Because |
+| :--- | :--- | :--- | :--- |
+| 1 | The user named a solver | that solver, no fallback unless asked | The user knows something the classifier does not |
+| 2 | Unconstrained or equality-only QP | linear solve (10.2) | It is one factorization |
+| 3 | Least-squares or lasso structure | 10.3 or 10.4 | |
+| 4 | LP with a basis to warm-start from, or a basic solution required | dual simplex; or IPM then crossover if cold | §3.4 |
+| 5 | Small dense QP (`n` below a threshold) with a warm start | active set (10.1) | Sequences such as MPC |
+| 6 | A session whose matrices are unchanged since the last solve, accuracy `Medium` or `Low` | ADMM, or splitting for cones | Factorization reuse and warm starts (§3.2) |
+| 7 | Predicted factorization within the memory budget | **interior point** | The default (D3) |
+| 8 | Otherwise, LP | PDHG | §8.3 |
+| 9 | Otherwise | ADMM (QP) or splitting (cones), indirect | §8.2 |
+
+**Fallbacks** are appended to whatever was chosen: after the interior-point method, the same with
+presolve off and stronger regularization, then conic splitting warm-started from its best iterate;
+after a first-order method that stalled short of the requested accuracy on a problem that can be
+factored, the interior-point method.
+
+The thresholds (rule 5's size, the memory budget's default, the relative cost that tips rule 6) are
+constants in one module, each with the benchmark that set it. Until M10 they are estimates, and the
+plan step that tunes them says so (PLAN M10.4). Selection must never be clever silently: `Report`
+always contains the plan.
+
+### 11.4 The API
+
+```haskell
+solve     :: Settings -> Problem -> Outcome                         -- pure; iteration limits only
+solveIO   :: Settings -> Hooks -> Problem -> IO Outcome             -- deadline, cancel, log
+plan      :: Settings -> Problem -> Plan                            -- what solve would do, and why
+minimize  :: SmoothSettings -> Composite -> Vector Double -> SmoothOutcome
+
+-- Sessions: factor once, solve many.
+withSession :: Settings -> Problem -> (forall s. Session s -> ST s a) -> Either SetupError a
+update      :: Session s -> Update -> ST s (Either UpdateError ())  -- q, b, bounds; values of P, A
+resolve     :: Session s -> ST s Outcome
+```
+
+`Settings` is a record with a default value and optics labels; its fields are the accuracy preset,
+limits, the memory budget, an optional solver choice, and per-solver settings records whose defaults
+are each documented with their source.
+
+---
+
+## 12. `nesterov-dcp` — the modelling language
+
+### 12.1 What is checked, and when
+
+Disciplined convex programming [DCP] is a set of sufficient rules for convexity: expressions are
+built from atoms of known curvature, sign and monotonicity, and one composition rule decides the
+curvature of the result. CVXPY checks the rules when a problem is solved (§3.5). Here they are
+checked when the program is compiled:
+
+| Property | Enforced by |
+| :--- | :--- |
+| An expression's curvature follows from the DCP rules | type index `c`, closed type families |
+| Its sign, which the monotonicity of some atoms depends on | type index `g` |
+| Shapes agree in every operation | type index `f`, a functor from `linear` |
+| A variable is used only in the model that created it | type index `m`, a rank-2 region |
+| An objective to minimize is convex; `≤` has a convex left and concave right side; `==` is affine | class constraints on the indices |
+| Data used where a sign is required has that sign | sign-indexed `Data`, checked once at construction |
+| A parametrized problem is DPP | by construction (§12.7) |
+| A solution is read only from a solved outcome, and only for expressions of that model | the `Query` applicative |
+
+Not checked statically, and why: a matrix given as data being positive semidefinite (a runtime
+witness, §12.4); an exponent's range when the exponent is a runtime value (a runtime witness);
+models whose *structure* depends on runtime data (the dynamic interface, §12.8).
+
+### 12.2 Expressions
+
+```haskell
+data Curvature = Constant | Affine | Convex | Concave
+data Sign      = Zero | NonNeg | NonPos | AnySign
+data Mono      = Inc | Dec | NonMono
+
+type role Expr nominal nominal nominal nominal
+newtype Expr m (f :: Type -> Type) (c :: Curvature) (g :: Sign) = Expr Term   -- constructor private
+newtype Data   (f :: Type -> Type) (g :: Sign)                                 -- constants
+```
+
+`Expr` is a **phantom-indexed newtype over an untyped term** (D9). The typed atoms in
+`Nesterov.DCP` are the only way to make one; the unchecked constructor lives in
+`Nesterov.DCP.Internal` (§2.6 rule 5). The alternative, a GADT with one constructor per atom, was
+set aside: the canonicalizer and the dynamic interface want one untyped term, and the indices would
+have to be erased to share subterms. The cost of the choice is that the atom signatures are trusted.
+§14.5 removes most of that trust by checking every signature against an independent value-level
+implementation of the same rules.
+
+The composition rule, for an atom of curvature `k` that is monotone `m` in an argument of
+curvature `c`:
+
+```haskell
+type family Comp (k :: Curvature) (m :: Mono) (c :: Curvature) :: Curvature where
+  Comp k        m    'Constant = 'Constant
+  Comp k        m    'Affine   = k
+  Comp 'Affine  'Inc c         = c
+  Comp 'Affine  'Dec c         = Flip c
+  Comp 'Convex  'Inc 'Convex   = 'Convex
+  Comp 'Convex  'Dec 'Concave  = 'Convex
+  Comp 'Concave 'Inc 'Concave  = 'Concave
+  Comp 'Concave 'Dec 'Convex   = 'Concave
+  Comp k        m    c         = TypeError ('Text "DCP: a " ':<>: 'ShowType k ':<>: … )
+```
+
+with `Plus` for sums (convex plus concave is a `TypeError`), `Flip` for negation, `AddSign` and
+`MulSign` for signs, and `SignMono` giving the monotonicity of a multiplication by a constant, or of
+an atom such as a norm, from a sign. An atom with several arguments combines one `Comp` per
+argument with `Plus`.
+
+**Checked** (2026-11-12, GHC 9.12.4, `linear` 1.23.3, a prototype of these families and five
+atoms): the least-squares objective of §12.5 compiles; `minimize (negated (norm x))` is rejected
+with "DCP: minimize needs a convex objective, but this one is Concave"; `norm x ^+^ negated (norm
+x)` with "DCP: cannot add a Convex expression to a Concave expression"; and a norm of a convex
+expression of unknown sign with "DCP: a Convex atom that is NonMono in this argument cannot take a
+Convex argument". GHC reports each error at the place the index is demanded (the enclosing
+`minimize`), not at the offending subexpression. PLAN M9.2 moves the report to the atom by giving
+every atom a `Valid` constraint on its result.
+
+### 12.3 Atoms
+
+Each atom's Haddock gives its curvature, sign, monotonicity per argument, and the cone it
+canonicalizes to. The first set, by cone:
+
+| Cone | Atoms |
+| :--- | :--- |
+| none (affine) | sums, differences, negation, scaling, products with data, `sum`, `trace`, `diagonal`, `transpose`, indexing, stacking |
+| `NonNeg` | `abs`, `pos`, `neg`, `max`, `min`, `norm1`, `normInf`, `sumLargest` |
+| `SecondOrder` | `norm`, `quadrance`, `distance`, `qd`, `quadForm`, `quadOverLin`, `sqrt`, `geoMean`, `invPos`, `huber`, `square`, rational powers |
+| `Exponential` | `exp`, `log`, `entr`, `klDiv`, `logSumExp`, `logistic`, `xlogx` |
+| `Power` | `power` with a real exponent, `pnorm` |
+| `Psd` | `lambdaMax`, `lambdaMin`, `nuclearNorm`, `sigmaMax`, `logDet`, `matrixFrac`, the constraint `≽` |
+
+A quadratic form with affine argument stays in the objective's `P` (D1) and is not turned into a
+cone.
+
+### 12.4 Data and signs
+
+`Data f g` is a constant of shape `f` with sign `g`. It is made by checking once:
+
+```haskell
+anySign :: f Double -> Data f 'AnySign
+nonNeg  :: (Foldable f) => f Double -> Maybe (Data f 'NonNeg)
+nonPos  :: (Foldable f) => f Double -> Maybe (Data f 'NonPos)
+lit     :: forall n. (KnownNat n) => Data Identity 'NonNeg          -- lit @2
+psd     :: (Shape f) => Data (Compose f f) g -> Maybe (PsdData f)   -- by Cholesky, for quadForm
+```
+
+Sparse data has the same type, built from triplets; a shape functor fixes the dimensions and the
+storage is the builder's choice.
+
+### 12.5 The operators of `linear`
+
+Shapes are `linear`'s functors: `V2`, `V3`, `V4`, `V n` with a type-level `n`, and compositions of
+them for matrices, which `linear` writes `m (n a)` and this library writes `Compose m n`. Data
+enters as `linear` values (`V3 Double`, `V 10 (V3 Double)`), and solutions come back as them. A
+shape needs `Traversable` and `Applicative`, which gives its dimension without a value.
+
+**`linear`'s own operators cannot be reused on expressions, and the reason is structural** (D10).
+They are homogeneous in the scalar: `(^+^) :: (Additive f, Num a) => f a -> f a -> f a`. An
+expression's curvature and sign change across an operation (affine plus convex is convex), so the
+two arguments and the result have three different types, which no `Num a` instance can express. And
+`Num`'s `(*)` would have to multiply two expressions, which is not DCP. *Checked:* `x L.^+^ y` on a
+`V3` of affine and a `V3` of convex scalar expressions is rejected with "Couldn't match type
+'Affine' with 'Convex'".
+
+So `Nesterov.DCP.Linear` exports **the same names, fixities and shapes with indexed types**, and
+modelling code imports it in place of `Linear.Vector`, `Linear.Metric` and `Linear.Matrix`:
+
+| `linear` | Here | Result curvature |
+| :--- | :--- | :--- |
+| `^+^`, `^-^`, `negated`, `sumV`, `zero` | `Expr m f c₁ g₁ -> Expr m f c₂ g₂ -> Expr m f (Plus c₁ c₂) …` | by `Plus`, `Flip` |
+| `*^`, `^*`, `^/` | scalar `Data Identity k` with an `Expr` | `Comp 'Affine (SignMono k) c` |
+| `!*`, `*!` | `Data (Compose r f) k` with `Expr m f c g`, and the transpose form | `Comp 'Affine (SignMono k) c` |
+| `!*!`, `!!*`, `*!!`, `!!/`, `!+!`, `!-!` | data matrix with expression matrix; scalings; sums | as above |
+| `dot` | `Data f k` with `Expr m f c g`, to a scalar | `Comp 'Affine (SignMono k) c` |
+| `norm`, `distance` | to a scalar, `'NonNeg` | `Comp 'Convex (SignMono g) c` |
+| `quadrance`, `qd` | to a scalar, `'NonNeg` | `Comp 'Convex (SignMono g) c` |
+| `transpose`, `adjoint`, `trace`, `diagonal`, `identity` | on `Expr m (Compose f f) c g` | unchanged |
+| `lerp` | a `Data Identity` in `[0, 1]` (runtime witness) and two expressions | `Plus c₁ c₂` |
+| `signorm`, `normalize`, `det`, `inv`, `cross`, `outer` | **not provided**: not convex or not DCP | — |
+
+The fixities are `linear`'s (`infixl 6 ^+^`, `infixl 7 *^`, `!*`, …), so a formula reads the same:
+
+```haskell
+-- ‖A x − b‖₂ + λ ‖x‖₂, with λ ≥ 0
+objective ::
+  Data (Compose (V 10) V3) 'AnySign -> Data (V 10) 'AnySign -> Data Identity 'NonNeg ->
+  Expr m V3 'Affine 'AnySign -> Objective m
+objective a b lam x = minimize (norm (a !* x ^-^ constant b) ^+^ lam *^ norm x)
+```
+
+**Components.** `unpack :: (Shape f) => Expr m f c g -> f (Expr m Identity c g)` gives a `linear`
+container of scalar expressions, so `linear`'s lenses, indexing and folds apply (`_x`, `_xy`,
+`column`, through `lensVL`); `pack` is its inverse. The components of a convex vector are convex.
+
+**Sizes known at run time** use `linear`'s `reifyDim`-style functions: the size becomes a type
+variable in scope for the model.
+
+`V n` is a boxed vector, which is fine for a model's description and wrong for its data at scale.
+`Data` therefore stores constants unboxed or sparse internally, and converts from `linear` values
+once.
+
+### 12.6 Models and canonicalization
+
+```haskell
+variable  :: (Shape f) => Model m (Expr m f 'Affine 'AnySign)
+nonNegVar :: (Shape f) => Model m (Expr m f 'Affine 'NonNeg)
+psdVar    :: (Shape f) => Model m (Expr m (Compose f f) 'Affine 'AnySign)
+
+(<=.) :: (IsConvex c₁, IsConcave c₂) => Expr m f c₁ g₁ -> Expr m f c₂ g₂ -> Model m (Dual m f)
+(==.) :: (IsAffine c₁, IsAffine c₂)  => Expr m f c₁ g₁ -> Expr m f c₂ g₂ -> Model m (Dual m f)
+
+value :: Expr m f c g -> Query m (f Double)
+dual  :: Dual m f     -> Query m (f Double)
+
+solveModel :: Settings -> (forall m. Model m (Objective m, Query m a)) -> ModelOutcome a
+```
+
+`m` is quantified in `solveModel`, as `s` is in `runST`, so an expression or a dual handle cannot
+leave its model, and `a` cannot mention `m`. `ModelOutcome a` has the shape of `Outcome` (§5.4):
+`a` exists only under `Solved`.
+
+**Canonicalization** turns the term into (P) by graph implementations [DCP, CVXPYRewriting]: each
+atom contributes variables and cone constraints that describe its epigraph or hypograph, and the
+DCP rules are exactly what makes the relaxation tight. The output is (P) with a map from model
+variables to columns and from constraints to rows, for `value` and `dual`.
+
+- Terms carry a structural hash computed at construction, and the canonicalizer memoizes on it, so
+  a subexpression used twice is canonicalized once. Sharing is recovered without `unsafePerformIO`
+  or `StableName`.
+- Matrices are assembled as triplets and built once into CSC.
+- The canonicalizer records structure the classifier wants (§11.1): that the objective is a sum of
+  squares, that a constraint block is a box.
+
+### 12.7 Parameters
+
+`parameter :: (Shape f) => Model m (Param m f g)` makes a symbolic constant. A `Param` can be used
+wherever a `Data` can, and nowhere else: there is no atom that multiplies two parameters or applies
+a nonlinear atom to one. Every model is therefore affine in its parameters in the sense of DPP
+[DPP], **by construction**, with no separate check. `compile` canonicalizes once into a session
+(§11.4) plus an affine map from parameter values to `q`, `b` and the values of `P` and `A`;
+`resolveWith` applies the map and re-solves, reusing the factorization or its pattern.
+
+### 12.8 The dynamic interface
+
+`Nesterov.DCP.Dynamic` has `DExpr m f`, the same term with no curvature or sign index, a `Num`-free
+set of the same operators, and
+
+```haskell
+check :: DExpr m f -> Either DcpError (SomeExpr m f)      -- curvature and sign as singletons
+```
+
+for models built from data: a coefficient whose sign is read from a file, a list of terms of
+unknown length and kind. `DcpError` names the offending subterm and the rule it broke. Its
+value-level rules are the second implementation that §14.5 compares the type families against.
+
+---
+
+## 13. Compile-time guarantees, collected
+
+| # | Guarantee | Mechanism |
+| :--- | :--- | :--- |
+| 13.1 | Scaled and original quantities are never mixed; a solver's claim cannot be returned without being mapped back | A phantom `space` index on `Problem`, `Claim` and vectors; `backward` is the only function between spaces (§6.5) |
+| 13.2 | An `Outcome` is always verified | Its constructors are exported only from the front end, and only `Nesterov.Verify` produces the `Measures` they require (§2.6 rules 2, 4) |
+| 13.3 | Dimensions agree inside the library | Phantom dimension tags introduced by one rank-2 function after validation (§4.1) |
+| 13.4 | Row and column indices are not confused, nor original and presolved indices | Newtypes per index space |
+| 13.5 | A `Problem` is well-formed | Parse, don't validate: `mkProblem` is the only constructor (§5.1) |
+| 13.6 | No thunks in iterates or workspaces | `StrictData` in every record-defining module; unboxed arrays |
+| 13.7 | A session's handle does not escape, and a model's expressions do not | Rank-2 regions (§11.4, §12.6) |
+| 13.8 | A program that is not DCP does not compile | §12 |
+| 13.9 | Results exist only when solved | `Outcome` and `ModelOutcome` are sums carrying their evidence (§5.4) |
+| 13.10 | Unchecked indexing is confined | hlint `functions:` restriction (§2.6 rule 6); the `checked` flag (§2.7) |
+
+---
+
+## 14. Testing
+
+`tasty` with `tasty-quickcheck` (a fixed seed in CI, as in canopy) and `tasty-golden`.
+
+### 14.1 Kernels
+
+Every sparse kernel against a dense reference implementation on random matrices, including
+structurally singular, duplicate-entry and empty cases. LDLᵀ: `‖PAPᵀ − LDLᵀ‖` small; with
+regularization, the reported pivot replacements match those of the dense reference. Refinement
+reaches its tolerance or reports that it stalled. Cones: projection is idempotent and satisfies
+Moreau's identity `v = Π_K(v) − Π_{K*}(−v)`; barrier gradients and Hessians agree with finite
+differences; the Nesterov–Todd scaling satisfies `Wᵀ⁻¹s = Wz`.
+
+### 14.2 The robustness layer
+
+- **The verifier** is tested against hand-computed cases and exact rational arithmetic on small
+  problems, since everything else trusts it.
+- **Transformations:** `backward` of an exact solution or certificate of the transformed problem is
+  one for the original (§6.5), for random problems and random stacks of reductions.
+- **Metamorphic properties**, the direct tests of robustness: an outcome's kind and objective value
+  are unchanged (to tolerance) when rows and columns are permuted; when rows, columns or the
+  objective are scaled by powers of two spanning twelve orders of magnitude; when a redundant
+  constraint or a duplicate row is added; when presolve, scaling or dualization is switched off.
+
+### 14.3 Solvers
+
+- **Known answers:** published optimal values for Netlib and Maros–Mészáros (§15.2), small
+  problems with closed-form solutions per cone, and the infeasible Netlib set for certificates.
+- **Differential:** every solver that can solve a problem agrees with every other on the optimal
+  value, on random feasible, infeasible and unbounded instances.
+- **Generators of hard instances:** rank-deficient equalities, degenerate vertices, weakly feasible
+  and weakly infeasible cone problems, problems with no strictly complementary solution, data
+  ranging over many magnitudes, near-parallel constraints.
+- **The regression corpus** (`nesterov/test/corpus/`): every fixed bug adds its problem, with the
+  expected outcome kind, objective and *iteration count*. Solvers are deterministic (§4.6), so an
+  iteration count is an exact golden; a change to one is read before it is accepted, and the commit
+  says why the new behaviour is right (canopy's rule 7).
+
+### 14.4 The front end
+
+`plan` is pure: a table of (request, classification) to expected plan, golden. Each capability
+claim (§11.2) is exercised. Each fallback edge is exercised by a scripted solver that fails on
+demand.
+
+### 14.5 The modelling language
+
+- **Should not compile:** `nesterov-dcp/test/rejects/*.hs`, each with the expected error text in
+  its first line; `scripts/check-dcp-rejects.sh` compiles each and compares (§2.8 step 4).
+- **Two implementations of the rules:** for every atom and every combination of argument indices,
+  the type family's answer (demoted through singletons) equals `Dynamic.check`'s. This is
+  exhaustive, since the indices are finite.
+- **Atoms are what they claim:** each atom is evaluated numerically at random points and tested for
+  the convexity, sign and monotonicity in its signature.
+- **Canonicalization:** for each atom, solving `minimize atom(x) subject to x = x₀` returns the
+  atom's value at `x₀`; and the continuous problems of [CVXPYBench], written in this language, reach
+  the objective values CVXPY reports for them.
+
+### 14.6 Against other solvers
+
+Nightly, not in CI: the benchmark sets through Clarabel, OSQP, SCS and HiGHS (§15.4), with every
+solver's output passed through this library's verifier. Disagreements in outcome kind are bugs
+until explained.
+
+---
+
+## 15. Performance and benchmarks
+
+### 15.1 Budgets and how they are kept
+
+- **No allocation per iteration** in any solver, once set up. Enforced by the allocation gate
+  (§2.8 step 8) on per-iteration benchmarks.
+- **Factorization dominates** the interior-point method; its cost is that of §4.3's kernel. The
+  target for the numeric LDLᵀ is within a factor of two of QDLDL compiled with `-O2`, on the KKT
+  matrices of the Maros–Mészáros set. Missing it after profiling is D-deferred-1's trigger.
+- **Targets relative to the reference solvers**, by shifted geometric mean of run time: within 3× of
+  Clarabel on Maros–Mészáros at M3's exit, and within 2× on the sets of §15.2 at release; failure
+  rates no worse than Clarabel's at `High` accuracy and OSQP's at `Low`. These are targets, not
+  measurements, and §17.1 is the risk that they are missed.
+
+### 15.2 Problem sets
+
+Fetched by `scripts/fetch-benchmarks.sh` at pinned revisions with checksums (`bench/PINS`) into a
+gitignored `_data/`. Nothing is vendored; each set's terms are in §20.4.
+
+| Set | Class | Use |
+| :--- | :--- | :--- |
+| [OSQPBench]: seven generated classes (random QP, equality QP, portfolio, lasso, Huber, SVM, control), about 1400 problems over a wide range of sizes | QP | ADMM and IPM at `Low` and `Medium`; generators ported, same seeds where reproducible |
+| [OSQPBench]: the Maros–Mészáros set [MM] | QP | The hard set, at `High`; the first exit condition (§16) |
+| [OSQPBench]: lasso and Huber problems from SuiteSparse matrices | QP | Large and sparse |
+| [OSQPBench]: parametric problems | QP | Sessions and warm starts (§11.4) |
+| [CVXPYBench]: twelve seeded models over LP, QP, SOCP, SDP and MIP | mixed | The modelling language end to end; MIP problems wait for §19.1 |
+| Netlib LP, feasible and infeasible [Netlib] | LP | IPM, simplex, certificates |
+| CBLIB [CBLIB] | SOCP, exponential, power | Cones |
+| SDPLIB [SDPLIB] | SDP | Semidefinite cones, chordal decomposition |
+| Mittelmann's LP and QP sets [Mittelmann] | LP, QP | Scale, at release |
+
+### 15.3 Method
+
+- **Micro:** `tasty-bench` suites per package (`Bench.*`, `-O2 -with-rtsopts=-T`), with baselines
+  in `<package>/bench/baseline/ghc-<version>.csv`, regenerated only on purpose.
+- **Macro:** `nesterov-bench run` takes a set, a solver and settings, and writes one JSON object per
+  run: problem, solver, version, settings, outcome kind, the verifier's measures, iterations, set-up
+  and solve time, set-backs and fallbacks.
+- **Metrics**, those of [OSQP]'s evaluation: failure rate; shifted geometric mean of run time, with
+  a failure counted at the time limit; and performance profiles [DolanMore]. A run counts as solved
+  only if *this library's verifier* accepts the returned point at the requested accuracy, for every
+  solver including the references, so that a loose claim is not rewarded.
+- **Profiling** follows the project's Haskell performance practice: `tasty-bench` first, then
+  ticky-ticky for allocation and `perf` for time, before any change.
+
+### 15.4 Reference solvers
+
+`bench/reference/` is a small Python harness, pinned (§2.8), that reads the same problem files,
+runs Clarabel, OSQP, SCS and HiGHS directly (and MOSEK when a licence is present), and writes the
+same JSONL. It runs nightly and by hand, and never in the required CI path. A converter to the
+result layout of [CVXPYBench] is part of M12, so that results can be contributed there.
+
+---
+
+## 16. Milestones
+
+| | Delivers | Exit condition |
+| :--- | :--- | :--- |
+| **M0** infrastructure | Six package skeletons, prelude, common stanzas and check, layering lint with fixtures, ormolu, Haddock floor, allocation gate, notices check, CI, Renovate, bibliography verified | CI green on an empty-but-wired tree |
+| **M1** kernels | `nesterov-linalg`: vectors, CSC, AMD, symbolic analysis, LDLᵀ with regularization and refinement, dense factorizations, Krylov methods | §14.1 passes; LDLᵀ within 2× of QDLDL on the benchmark matrices |
+| **M2** problems | Conic and oracle forms, cones (`Zero`, `NonNeg`, `Box`), outcomes, the verifier, analysis, scaling, the transformation stack, QPS and MPS readers, the benchmark harness | Every Maros–Mészáros and Netlib problem loads; the verifier accepts reference solutions and rejects perturbed ones |
+| **M3** interior point, LP and QP | The homogeneous embedding, predictor–corrector, the KKT solve, termination, certificates, `solve` | At least 130 of 138 Maros–Mészáros problems `Solved Full`; every Netlib infeasible problem returns a verified certificate |
+| **M4** robustness | Presolve and postsolve, the dualizer, set-backs and remedies, the second chance, fallback plumbing, metamorphic tests | §14.2 passes; no problem solved at M3 is lost; failure rate on Maros–Mészáros no worse than Clarabel's |
+| **M5** cones | `SecondOrder` with sparse expansion, `Psd` with chordal decomposition, `Exponential`, `Power`, `GenPower`; CBF and SDPA readers | At least 90% `Solved` on the CBLIB and SDPLIB subsets fixed in PLAN M5 |
+| **M6** first-order | ADMM for QP with polishing; conic splitting with Anderson acceleration; PDHG | The [OSQPBench] classes at `Low` and `Medium` with failure rate no worse than OSQP's |
+| **M7** smooth | Line searches, gradient and Newton methods, L-BFGS and L-BFGS-B, proximal methods | Known-answer suite; a standard unconstrained test set to gradient tolerance |
+| **M8** specialized | Active set, linear solve, least squares, structured regression, scalar problems | Each beats the general solver on its structure in the benchmarks |
+| **M9** modelling language | `nesterov-dcp`: indices and families, atoms, `linear` operators, models, canonicalization, parameters, the dynamic interface | §14.5 passes; the [CVXPYBench] continuous problems match CVXPY's objective values |
+| **M10** front end | Classification, capabilities, `plan`, fallbacks, sessions, tuned thresholds, `explain` | Automatic selection is within 10% of the best single solver's shifted geometric mean on every set |
+| **M11** simplex | Sparse LU with updates, dual revised simplex, crossover | Netlib feasible set solved to a basic solution; crossover from IPM on all of it |
+| **M12** release | The full benchmark campaign against the reference solvers, hardening from it, documentation, Hackage 0.1 | §15.1's release targets met or the gap explained in this document |
+
+M1 is the only strict prefix. After M2, the tracks M3→M4→M5, M6, M7→M8 and M9 are largely
+independent; PLAN.md gives the edges.
+
+---
+
+## 17. Risks
+
+### 17.1 Kernel speed in Haskell
+
+GHC does not vectorize loops with its native code generator, and a sparse factorization is a loop
+over indirect indices that punishes any boxing. *Mitigation:* the allocation gate from M1; a
+benchmark against QDLDL as M1's exit; D-deferred-1 with a numeric trigger; and the linear solver is
+an interface from the first step, so a backend swap does not touch the solvers.
+
+### 17.2 Nonsymmetric cones
+
+The exponential and power cones are where interior-point solvers most often fail, and [DA22]'s
+scaling is intricate. *Mitigation:* the simpler dual scaling first, as a baseline that stays
+available as a remedy (§7.5); CBLIB as the exit; conic splitting as the fallback.
+
+### 17.3 The simplex is a project of its own
+
+It is in scope for 0.1, and late on purpose (confirmed 2026-11-12). *Mitigation:* scheduled after everything it does not block; the front end and the benchmarks do not
+depend on it; if it slips, rule 4 of §11.3 degrades to the interior-point method without crossover.
+
+### 17.4 Ergonomics of the typed language
+
+Type families returning `TypeError` report late (§12.2), inferred types of intermediate
+expressions are large, and compile times may grow with model size. *Mitigation:* `Valid`
+constraints at atoms; type synonyms for common indices; a compile-time benchmark of a
+hundred-constraint model in M9; the dynamic interface for generated models.
+
+### 17.5 Presolve bugs are silent
+
+A wrong postsolve returns a plausible, wrong answer. *Mitigation:* the verifier runs in the original
+space on every outcome (§6.6), so a wrong postsolve becomes a visible failure and a fallback to the
+unpresolved problem, never a wrong `Solved`.
+
+### 17.6 Benchmark sets move
+
+*Mitigation:* pins with checksums (§2.8); the nightly job fails loudly on a missing archive.
+
+---
+
+## 18. Decisions
+
+### 18.1 Decided
+
+| # | Decision | § |
+| :--- | :--- | :--- |
+| D1 | One conic form with a quadratic objective, Clarabel's and SCS 3's, between all producers and all conic solvers | §1.1, §0.3 |
+| D2 | Robustness is one layer around every solver; only the verifier, in the original space, decides what is reported | §1.1, §6 |
+| D3 | The interior-point method is the default solver | §1.1, §11.3 |
+| D4 | Kernels are Haskell over unboxed arrays in `ST`, allocation-free per iteration; no C in the default build | §1.1, §4 |
+| D5 | DCP is enforced by types; a runtime-checked interface covers data-dependent models | §1.1, §12 |
+| D6 | `-O2` in the library stanzas of `nesterov-linalg` and `nesterov` | §2.4 |
+| D7 | No effect system: pure drivers and `ST`, with an `IO` driver taking a deadline, a cancel check and a log callback | §2.7, §1.4 |
+| D8 | Vectors are `Data.Vector.Storable`, so that memory is pinned for a future foreign backend | §4.1 |
+| D9 | `Expr` is a phantom-indexed newtype over an untyped term, not a GADT; atom signatures are cross-checked against the dynamic checker | §12.2, §14.5 |
+| D10 | `linear`'s containers and data types are used directly; its operators are re-exported under the same names with indexed types, because they are homogeneous in the scalar | §12.5 |
+| D11 | Toolchain and repository conventions are canopy's | §2 |
+| D12 | BSD-3-Clause for the project; code ported from an upstream keeps the upstream's licence per file, listed in `THIRD-PARTY-NOTICES.md` and checked in CI | §20.3 |
+| D13 | Solvers are deterministic: no parallelism and fixed summation order, so iteration counts are goldens | §4.6, §14.3 |
+| D14 | Tolerances are presets with a reduced tier, not independent knobs | §6.6 |
+| D15 | The six packages, split on dependency divergence | §2.1 |
+
+### 18.2 Deferred
+
+| # | Question | Trigger |
+| :--- | :--- | :--- |
+| D-deferred-1 | A foreign backend for the kernels (C LDLᵀ, BLAS/LAPACK, CHOLMOD or Pardiso), as separate packages behind the linear-solver interface | The Haskell LDLᵀ more than 2× slower than QDLDL after profiling (M1); or dense semidefinite blocks dominating a benchmark (M5) |
+| D-deferred-2 | Do the published libraries keep depending on `nesterov-prelude`? | First Hackage release |
+| D-deferred-3 | A supernodal factorization | Problems in §15.2 whose factorization time is dominated by dense fronts |
+| D-deferred-4 | Genericity in the scalar type (single, double-double, exact) | A user needing it; or refinement in extended precision proving necessary for `High` on some set |
+| D-deferred-5 | The general presolve eliminator on by default | Benchmarks at M4 showing a gain with no problem lost |
+| D-deferred-6 | Multi-threading (factorization, cone blocks, a solver portfolio run concurrently), which gives up D13 unless made deterministic | Release targets met on one thread; a user with problems where it matters |
+| D-deferred-7 | Splitting the solvers into packages | A solver gaining a dependency the others lack |
+| D-deferred-8 | 32-bit indices in sparse matrices | Memory traffic showing in profiles of large problems |
+| D-deferred-9 | Apache-2.0 for the whole project, which carries a patent grant and matches most upstreams | **Answered 2026-11-12**: no, BSD-3-Clause (D12). Reopen only if a port becomes large enough that per-file licences are awkward |
+| D-deferred-10 | A QP solver of the proximal or augmented-Lagrangian family (§19.7) | The Maros–Mészáros failures at M4 concentrating on degenerate problems that such methods handle |
+
+---
+
+## 19. Future work
+
+### 19.1 Mixed-integer programming
+
+Branch and cut over the solvers here, after the model of HiGHS (§3.4) and [Achterberg07]:
+
+- **MILP and MIQP:** LP relaxations by the dual simplex (§10.5), whose warm start from the parent's
+  basis is what makes a search tree affordable; this is the reason the simplex is in scope at all.
+  Then presolve for integers [Achterberg20], cutting planes (Gomory mixed-integer, mixed-integer
+  rounding, cover, clique), branching rules (reliability pseudo-costs), primal heuristics
+  (rounding, diving, feasibility pump, RINS), and conflict analysis.
+- **Mixed-integer conic:** outer approximation with conic certificates over a MILP solver
+  [Pajarito], or branch and bound with the interior-point method at the nodes for small problems.
+- **In the modelling language:** integrality as one more type index on a variable, with the
+  relaxation's DCP check unchanged.
+- **What the design must not foreclose:** sessions that add rows and bounds and re-solve from a
+  basis (§11.4 already has the shape); presolve reductions that record enough to be undone for a
+  subproblem; solvers interruptible between steps (§1.4), which a tree search needs.
+- Benchmarks: MIPLIB 2017, and the two MIP problems of [CVXPYBench].
+
+### 19.2 Parallelism and GPUs
+
+Supernodal multifrontal factorization on several cores (D-deferred-3, D-deferred-6); a concurrent
+portfolio that races the plan's entries; PDHG and ADMM with their products on a GPU, which is where
+first-order LP methods are competitive [cuPDLPx, PDLP25].
+
+### 19.3 Differentiating through the solution
+
+Derivatives of the solution with respect to the data by implicit differentiation of the optimality
+conditions [DPP], exposed through the parameters of §12.7. The session already holds the factored
+KKT matrix that the adjoint solve needs.
+
+### 19.4 More of disciplined programming
+
+Quasiconvex (DQCP) and geometric (DGP) programs as further index kinds; complex variables and
+Hermitian semidefinite cones; more atoms.
+
+### 19.5 Precision
+
+Generic scalars (D-deferred-4): double-double refinement for ill-conditioned problems, and exact
+rational certificates checked after a floating-point solve.
+
+### 19.6 More cones and general convex programs
+
+Cones defined by a barrier oracle, as in [Hypatia], which admits spectral and sum-of-squares cones
+without extended formulations; and an interior-point method for smooth convex constraints given by
+oracles, which the oracle form (§5.2) does not yet reach.
+
+### 19.7 More solvers
+
+Proximal interior-point and augmented-Lagrangian QP methods [PIQP, ProxQP, QPALM], which tolerate
+degeneracy and infeasible subproblems (D-deferred-10); low-rank methods for large semidefinite
+programs; stochastic and incremental first-order methods; automatic differentiation for the oracle
+form through the `ad` package.
+
+### 19.8 Diagnosis
+
+Irreducible infeasible subsystems from a certificate; sensitivity ranges from a basis; facial
+reduction as a preprocessing step for the ill-posed cases that §5.4 can at present only indicate
+[PFA17].
+
+### 19.9 Reach
+
+A C API and Python bindings, so that the library can be a CVXPY backend and appear in
+[CVXPYBench] directly; code generation for embedded targets from a session (§3.2).
+
+---
+
+## 20. References and attribution
+
+Entries marked ✓ were checked against the publisher's, project's or author's page on 2026-11-12.
+The others are from memory and are to be checked before the code that cites them is merged
+(§20.5).
+
+### 20.1 Key resources, by component
+
+Where to start for each part of the library. Full entries are in §20.2.
+
+| Component | Read first | Then |
+| :--- | :--- | :--- |
+| Convex analysis, duality, Newton and barrier methods | [BV] | [NesterovBook], [NN94] |
+| Interior point for (P) (§7) | [Clarabel], with its source | [CVXOPT], [ART03], [WrightPD], [Mehrotra92] |
+| Homogeneous embedding (§7.1) | [AndersenHSD] | [AA00], [AY99], [SCS21], [Andersen00] |
+| Nesterov–Todd scaling (§7.2) | [CVXOPT] | [NT97], [NT98] |
+| Nonsymmetric cones (§7.2) | [DA22] | [ChenGoulart], [SkajaaYe], [Tuncel01], [BD22] |
+| KKT systems and regularization (§4.3, §7.3) | [Vanderbei95], [DavisBook] | [AMD], [ECOS], [KDA96], [Ipopt] |
+| Semidefinite cones and chordal sparsity (§7.3) | [VA15] | [COSMO] |
+| Presolve (§6.2) | [AA95] | [Andersen95], [Achterberg20] |
+| Scaling (§6.4) | [Ruiz01] | [OSQP] §5 |
+| ADMM for QP (§8.1) | [OSQP] | [Banjac19], [ADMM] |
+| Conic splitting (§8.2) | [SCS21] | [SCS16], [AA20] |
+| PDHG (§8.3) | [PDLP] | [PDLP25], [cuPDLPx], [ChambollePock] |
+| Line search and quasi-Newton (§9) | [NW] | [MoreThuente], [HagerZhang], [LBFGS], [LBFGSB] |
+| Proximal methods (§9.4) | [Parikh14] | [FISTA], [Restart], [Beck] |
+| Active set QP (§10.1) | [GoldfarbIdnani] | [DAQP] |
+| Simplex and crossover (§10.5, §10.6) | [Maros] | [HiGHS], [ForrestGoldfarb], [AY96], [Andersen99] |
+| DCP and canonicalization (§12) | [DCP] | [CVXPY], [CVXPYRewriting], [DPP], [Cookbook] |
+| Cone representations of atoms (§12.3) | [Cookbook] | [BenTalNemirovski] |
+| Robustness in practice (§3.6, §6) | [MosekDoc] | [AA00], [PFA17] |
+| Benchmarking (§15) | [OSQP] §8 | [DolanMore], [OSQPBench] |
+| Mixed-integer programming (§19.1) | [Achterberg07] | [Achterberg20], [Pajarito] |
+
+### 20.2 Bibliography
+
+**Books and monographs**
+
+- [BV] S. Boyd, L. Vandenberghe. *Convex Optimization.* Cambridge University Press, 2004.
+- [NW] J. Nocedal, S. J. Wright. *Numerical Optimization*, 2nd ed. Springer, 2006.
+- [NesterovBook] Yu. Nesterov. *Lectures on Convex Optimization*, 2nd ed. Springer, 2018.
+- [NN94] Yu. Nesterov, A. Nemirovskii. *Interior-Point Polynomial Algorithms in Convex Programming.* SIAM, 1994.
+- [WrightPD] S. J. Wright. *Primal-Dual Interior-Point Methods.* SIAM, 1997.
+- [BenTalNemirovski] A. Ben-Tal, A. Nemirovski. *Lectures on Modern Convex Optimization.* SIAM, 2001.
+- [Beck] A. Beck. *First-Order Methods in Optimization.* SIAM, 2017.
+- [DavisBook] T. A. Davis. *Direct Methods for Sparse Linear Systems.* SIAM, 2006.
+- [GVL] G. H. Golub, C. F. Van Loan. *Matrix Computations*, 4th ed. Johns Hopkins University Press, 2013.
+- [Maros] I. Maros. *Computational Techniques of the Simplex Method.* Kluwer, 2003.
+- [LawsonHanson] C. L. Lawson, R. J. Hanson. *Solving Least Squares Problems.* Prentice-Hall, 1974.
+- [Parikh14] N. Parikh, S. Boyd. Proximal algorithms. *Foundations and Trends in Optimization* 1(3), 2014.
+- [ADMM] S. Boyd, N. Parikh, E. Chu, B. Peleato, J. Eckstein. Distributed optimization and statistical learning via the alternating direction method of multipliers. *Foundations and Trends in Machine Learning* 3(1), 2011.
+- [VA15] L. Vandenberghe, M. S. Andersen. Chordal graphs and semidefinite optimization. *Foundations and Trends in Optimization* 1(4), 2015.
+- [Cookbook] MOSEK ApS. *MOSEK Modeling Cookbook.* https://docs.mosek.com/modeling-cookbook/
+- [Achterberg07] T. Achterberg. *Constraint Integer Programming.* PhD thesis, TU Berlin, 2007.
+
+**Interior-point methods**
+
+- [Clarabel] ✓ P. J. Goulart, Y. Chen. Clarabel: An interior-point solver for conic programs with quadratic objectives. arXiv:2405.12762, 2024.
+- [ChenGoulart] Y. Chen, P. Goulart. An efficient implementation of interior-point methods for a class of nonsymmetric cones. arXiv, 2023.
+- [CVXOPT] L. Vandenberghe. The CVXOPT linear and quadratic cone program solvers. Technical note, 2010.
+- [ECOS] A. Domahidi, E. Chu, S. Boyd. ECOS: An SOCP solver for embedded systems. European Control Conference, 2013.
+- [Mehrotra92] S. Mehrotra. On the implementation of a primal-dual interior point method. *SIAM J. Optim.* 2(4), 1992.
+- [NT97] Yu. E. Nesterov, M. J. Todd. Self-scaled barriers and interior-point methods for convex programming. *Math. Oper. Res.* 22(1), 1997.
+- [NT98] Yu. E. Nesterov, M. J. Todd. Primal-dual interior-point methods for self-scaled cones. *SIAM J. Optim.* 8(2), 1998.
+- [SkajaaYe] A. Skajaa, Y. Ye. A homogeneous interior-point algorithm for nonsymmetric convex conic optimization. *Math. Programming* 150, 2015.
+- [Tuncel01] L. Tunçel. Generalization of primal-dual interior-point methods to convex optimization problems in conic form. *Found. Comput. Math.* 1, 2001.
+- [Hypatia] C. Coey, L. Kapelevich, J. P. Vielma. Solving natural conic formulations with Hypatia.jl. *INFORMS J. Comput.* 34(5), 2022.
+- [Ipopt] A. Wächter, L. T. Biegler. On the implementation of an interior-point filter line-search algorithm for large-scale nonlinear programming. *Math. Programming* 106, 2006.
+- [IPX] ✓ L. Schork, J. Gondzio. Implementation of an interior point method with basis preconditioning. *Math. Programming Computation* 12, 603–635, 2020.
+- [HiPO] ✓ F. Zanetti, J. Gondzio. A factorisation-based regularised interior point method using the augmented system. arXiv:2508.04370, 2025.
+
+**MOSEK** (the sources of §3.6)
+
+- [MosekDoc] ✓ MOSEK ApS. *MOSEK Optimizer API for C*, ch. 13 "Optimizers" (§13.1 presolve, §13.2 linear optimization, §13.3 conic optimization) and "Addressing numerical issues". https://docs.mosek.com/latest/capi/
+- [AndersenHSD] ✓ E. D. Andersen. The homogeneous and self-dual model and algorithm for linear optimization. MOSEK Technical Report TR-1-2009. https://docs.mosek.com/whitepapers/homolo.pdf
+- [AA00] ✓ E. D. Andersen, K. D. Andersen. The MOSEK interior point optimizer for linear programming: an implementation of the homogeneous algorithm. In *High Performance Optimization*, 197–232. Kluwer, 2000.
+- [ART03] ✓ E. D. Andersen, C. Roos, T. Terlaky. On implementing a primal-dual interior-point method for conic quadratic optimization. *Math. Programming* 95(2), 2003.
+- [DA22] ✓ J. Dahl, E. D. Andersen. A primal-dual interior-point algorithm for nonsymmetric exponential-cone optimization. *Math. Programming* 194, 341–370, 2022.
+- [BD22] ✓ R. Badenbroek, J. Dahl. An algorithm for nonsymmetric conic optimization inspired by MOSEK. arXiv:2003.01546, 2020.
+- [PFA17] ✓ F. Permenter, H. A. Friberg, E. D. Andersen. Solving conic optimization problems via self-dual embedding and facial reduction: a unified approach. *SIAM J. Optim.*, 1257–1282, 2017.
+- [AA95] ✓ E. D. Andersen, K. D. Andersen. Presolving in linear programming. *Math. Programming* 71(2), 221–245, 1995.
+- [Andersen95] ✓ E. D. Andersen. Finding all linearly dependent rows in large-scale linear programming. *Optimization Methods and Software* 6, 219–227, 1995.
+- [KDA96] ✓ K. D. Andersen. A modified Schur complement method for handling dense columns in interior-point methods for linear programming. *ACM Trans. Math. Software* 22(3), 348–356, 1996.
+- [AY96] ✓ E. D. Andersen, Y. Ye. Combining interior-point and pivoting algorithms. *Management Sci.* 42(12), 1719–1731, 1996.
+- [AY98] ✓ E. D. Andersen, Y. Ye. A computational study of the homogeneous algorithm for large-scale convex optimization. *Comput. Optim. Appl.* 10, 243–269, 1998.
+- [AY99] ✓ E. D. Andersen, Y. Ye. On a homogeneous algorithm for the monotone complementarity problem. *Math. Programming* 84(2), 375–399, 1999.
+- [Andersen99] ✓ E. D. Andersen. On exploiting problem structure in a basis identification procedure for linear programming. *INFORMS J. Comput.* 11(1), 95–103, 1999.
+- [Andersen00] ✓ E. D. Andersen. On primal and dual infeasibility certificates in a homogeneous model for convex optimization. *SIAM J. Optim.* 11(2), 380–388, 2000.
+- [Andersen01] ✓ E. D. Andersen. Certificates of primal and dual infeasibility in linear programming. *Comput. Optim. Appl.* 20(2), 171–183, 2001.
+
+**Linear algebra**
+
+- [Vanderbei95] R. J. Vanderbei. Symmetric quasidefinite matrices. *SIAM J. Optim.* 5(1), 1995.
+- [AMD] P. R. Amestoy, T. A. Davis, I. S. Duff. An approximate minimum degree ordering algorithm. *SIAM J. Matrix Anal. Appl.* 17(4), 1996.
+- [Ruiz01] D. Ruiz. A scaling algorithm to equilibrate both rows and columns norms in matrices. Rutherford Appleton Laboratory, RAL-TR-2001-034, 2001.
+- [LSQR] C. C. Paige, M. A. Saunders. LSQR: an algorithm for sparse linear equations and sparse least squares. *ACM Trans. Math. Software* 8(1), 1982.
+- [LSMR] D. C.-L. Fong, M. Saunders. LSMR: an iterative algorithm for sparse least-squares problems. *SIAM J. Sci. Comput.* 33(5), 2011.
+
+**First-order and splitting methods**
+
+- [OSQP] ✓ B. Stellato, G. Banjac, P. Goulart, A. Bemporad, S. Boyd. OSQP: an operator splitting solver for quadratic programs. *Math. Programming Computation* 12(4), 637–672, 2020.
+- [Banjac19] ✓ G. Banjac, P. Goulart, B. Stellato, S. Boyd. Infeasibility detection in the alternating direction method of multipliers for convex optimization. *J. Optim. Theory Appl.* 183(2), 490–519, 2019.
+- [SCS16] ✓ B. O'Donoghue, E. Chu, N. Parikh, S. Boyd. Conic optimization via operator splitting and homogeneous self-dual embedding. *J. Optim. Theory Appl.* 169(3), 1042–1068, 2016.
+- [SCS21] ✓ B. O'Donoghue. Operator splitting for a homogeneous embedding of the linear complementarity problem. *SIAM J. Optim.* 31(3), 1999–2023, 2021.
+- [AA20] ✓ J. Zhang, B. O'Donoghue, S. Boyd. Globally convergent type-I Anderson acceleration for non-smooth fixed-point iterations. *SIAM J. Optim.* 30(4), 3170–3197, 2020.
+- [COSMO] M. Garstka, M. Cannon, P. Goulart. COSMO: a conic operator splitting method for convex conic problems. *J. Optim. Theory Appl.* 190, 2021.
+- [ChambollePock] A. Chambolle, T. Pock. A first-order primal-dual algorithm for convex problems with applications to imaging. *J. Math. Imaging Vision* 40, 2011.
+- [PDLP] D. Applegate, M. Díaz, O. Hinder, H. Lu, M. Lubin, B. O'Donoghue, W. Schudy. Practical large-scale linear programming using primal-dual hybrid gradient. NeurIPS, 2021.
+- [PDLP25] D. Applegate et al. PDLP: a practical first-order method for large-scale linear programming. arXiv, 2025.
+- [cuPDLPx] ✓ H. Lu, Z. Peng, J. Yang. cuPDLPx: a further enhanced GPU-based first-order solver for linear programming. arXiv:2507.14051, 2025.
+- [FISTA] A. Beck, M. Teboulle. A fast iterative shrinkage-thresholding algorithm for linear inverse problems. *SIAM J. Imaging Sci.* 2(1), 2009.
+- [Nesterov83] Yu. Nesterov. A method for solving the convex programming problem with convergence rate O(1/k²). *Soviet Math. Doklady* 27, 1983.
+- [Restart] B. O'Donoghue, E. Candès. Adaptive restart for accelerated gradient schemes. *Found. Comput. Math.* 15, 2015.
+
+**Smooth, active-set and simplex methods**
+
+- [LBFGS] D. C. Liu, J. Nocedal. On the limited memory BFGS method for large scale optimization. *Math. Programming* 45, 1989.
+- [LBFGSB] R. H. Byrd, P. Lu, J. Nocedal, C. Zhu. A limited memory algorithm for bound constrained optimization. *SIAM J. Sci. Comput.* 16(5), 1995.
+- [MoreThuente] J. J. Moré, D. J. Thuente. Line search algorithms with guaranteed sufficient decrease. *ACM Trans. Math. Software* 20(3), 1994.
+- [HagerZhang] W. W. Hager, H. Zhang. A new conjugate gradient method with guaranteed descent and an efficient line search. *SIAM J. Optim.* 16(1), 2005.
+- [GoldfarbIdnani] D. Goldfarb, A. Idnani. A numerically stable dual method for solving strictly convex quadratic programs. *Math. Programming* 27, 1983.
+- [DAQP] D. Arnström, A. Bemporad, D. Axehill. A dual active-set solver for embedded quadratic programming using recursive LDLᵀ updates. *IEEE Trans. Automatic Control*, 2022.
+- [Glmnet] J. Friedman, T. Hastie, R. Tibshirani. Regularization paths for generalized linear models via coordinate descent. *J. Stat. Software* 33(1), 2010.
+- [HiGHS] ✓ Q. Huangfu, J. A. J. Hall. Parallelizing the dual revised simplex method. *Math. Programming Computation* 10(1), 119–142, 2018.
+- [ForrestGoldfarb] J. J. Forrest, D. Goldfarb. Steepest-edge simplex algorithms for linear programming. *Math. Programming* 57, 1992.
+- [QPALM] B. Hermans, A. Themelis, P. Patrinos. QPALM: a proximal augmented Lagrangian method for nonconvex quadratic programs. *Math. Programming Computation* 14, 2022.
+- [ProxQP] A. Bambade, S. El-Kazdadi, A. Taylor, J. Carpentier. ProxQP: yet another quadratic programming solver for robotics and beyond. Robotics: Science and Systems, 2022.
+- [PIQP] R. Schwan, Y. Jiang, D. Kuhn, C. N. Jones. PIQP: a proximal interior-point quadratic programming solver. IEEE Conference on Decision and Control, 2023.
+
+**Modelling**
+
+- [DCP] M. Grant, S. Boyd, Y. Ye. Disciplined convex programming. In *Global Optimization: From Theory to Implementation*. Springer, 2006.
+- [CVXPY] S. Diamond, S. Boyd. CVXPY: a Python-embedded modeling language for convex optimization. *J. Machine Learning Research* 17(83), 2016.
+- [CVXPYRewriting] A. Agrawal, R. Verschueren, S. Diamond, S. Boyd. A rewriting system for convex optimization problems. *J. Control and Decision* 5(1), 2018.
+- [DPP] A. Agrawal, B. Amos, S. Barratt, S. Boyd, S. Diamond, J. Z. Kolter. Differentiable convex optimization layers. NeurIPS, 2019.
+
+**Mixed-integer programming, benchmarking and data**
+
+- [Achterberg20] T. Achterberg, R. E. Bixby, Z. Gu, E. Rothberg, D. Weninger. Presolve reductions in mixed integer programming. *INFORMS J. Comput.* 32(2), 2020.
+- [Pajarito] C. Coey, M. Lubin, J. P. Vielma. Outer approximation with conic certificates for mixed-integer convex problems. *Math. Programming Computation* 12, 2020.
+- [DolanMore] E. D. Dolan, J. J. Moré. Benchmarking optimization software with performance profiles. *Math. Programming* 91, 2002.
+- [OSQPBench] ✓ OSQP developers. *osqp_benchmarks.* https://github.com/osqp/osqp_benchmarks
+- [CVXPYBench] ✓ CVXPY developers. *solver-benchmarks.* https://github.com/cvxpy/solver-benchmarks
+- [MM] I. Maros, C. Mészáros. A repository of convex quadratic programming problems. *Optimization Methods and Software* 11, 1999.
+- [Netlib] D. M. Gay. Electronic mail distribution of linear programming test problems. *Mathematical Programming Society COAL Newsletter* 13, 1985.
+- [CBLIB] H. A. Friberg. CBLIB 2014: a benchmark library for conic mixed-integer and continuous optimization. *Math. Programming Computation* 8, 2016.
+- [SDPLIB] B. Borchers. SDPLIB 1.2, a library of semidefinite programming test problems. *Optimization Methods and Software* 11, 1999.
+- [Mittelmann] H. D. Mittelmann. Benchmarks for optimization software. https://plato.asu.edu/bench.html
+
+### 20.3 Software, licences and the attribution policy
+
+| Software | Licence | Relation to this project |
+| :--- | :--- | :--- |
+| Clarabel.rs ✓ https://github.com/oxfordcontrol/Clarabel.rs | Apache-2.0 | Primary reference for §7. Algorithm from [Clarabel]; default magnitudes from its documented settings; source consulted |
+| OSQP https://osqp.org | Apache-2.0 | Algorithm of §8.1 from [OSQP] |
+| QDLDL https://github.com/osqp/qdldl | Apache-2.0 | **Ported**: the LDLᵀ of §4.3 follows its algorithm |
+| SCS ✓ https://github.com/cvxgrp/scs | MIT | Algorithm of §8.2 from [SCS21]; cone projections |
+| HiGHS ✓ https://github.com/ERGO-Code/HiGHS | MIT | Design reference for §10.5, §10.6 and §19.1 |
+| SuiteSparse AMD https://github.com/DrTimothyAldenDavis/SuiteSparse | BSD-3-Clause | **Ported**: the ordering of §4.2 follows [AMD] and its reference implementation |
+| CVXPY https://www.cvxpy.org | Apache-2.0 | Atom library and canonicalizations as a reference for §12 |
+| `linear` ✓ https://hackage.haskell.org/package/linear | BSD-3-Clause | Dependency of `nesterov-dcp`; operator names and fixities mirrored (§12.5) |
+| ECOS, CVXOPT | GPL-3.0 | **Papers and documentation only.** Their source is not consulted for code, because the licence is incompatible with this project's |
+| MOSEK | proprietary | Public documentation and papers only (§3.6) |
+
+**Policy** (D12).
+
+1. Algorithms are implemented from the published papers. Every algorithmic module's Haddock names
+   its sources by the keys above.
+2. A module that follows an upstream implementation closely enough to be a port says so in its
+   header, with the upstream's name, URL, version or commit, licence and copyright line, and a
+   statement of what was changed (as Apache-2.0 §4 requires). That file is under the upstream's
+   licence. `THIRD-PARTY-NOTICES.md` lists every such file with the full licence texts, and
+   `scripts/check-notices.py` keeps the list and the headers in agreement (§2.8 step 9).
+3. Nothing is taken from GPL-licensed source.
+4. Default parameter values taken from another solver are documented at the setting with the
+   solver and version they came from.
+5. The README names the solvers this library is modelled on, and asks users who publish results to
+   cite the papers of the algorithms they used; `Report` (§5.4) lists them for a given solve.
+6. Benchmark results that compare against other solvers state versions, settings and hardware, and
+   use each solver's defaults unless stated.
+
+### 20.4 Data
+
+Benchmark problems are fetched, not redistributed (§15.2). Each set's source and terms are recorded
+next to its pin in `bench/PINS` when the set is first added (PLAN M2.9), and results cite the set's
+paper: [MM], [Netlib], [CBLIB], [SDPLIB], [OSQPBench], [CVXPYBench], [Mittelmann].
+
+### 20.5 What was checked
+
+Checked on 2026-11-12 against the sources: the feature descriptions of Clarabel, OSQP, SCS, HiGHS
+and CVXPY in §3.1–§3.5; every statement about MOSEK in §3.6 against [MosekDoc], [AndersenHSD] and
+MOSEK's own publication list; Clarabel's settings; the contents of [OSQPBench] and [CVXPYBench]; the
+✓ entries above; and the type-level claims of §12.2 and §12.5 by compiling a prototype.
+
+Not yet checked: bibliographic details of the unmarked entries; the licences of OSQP, QDLDL,
+SuiteSparse AMD, CVXPY, ECOS and CVXOPT, which are stated from memory; the terms of the benchmark
+sets. PLAN M0.9 checks all three before any code cites them. The description of what [AA00] and
+[ART03] contain beyond their titles (§3.6 items 1 and 9) is from memory of the papers and is checked
+in the same step.

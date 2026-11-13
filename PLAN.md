@@ -1,0 +1,713 @@
+# Nesterov — Implementation plan
+
+The milestones of DESIGN.md §16, broken into steps. **Each step is one pull request**: it builds
+with `-Werror`, passes every CI step that exists at that point, adds its `CHANGELOG.md` line, and
+updates `DESIGN.md` in the same commit if it changes a decision (§2.9). Section references (§) are
+to DESIGN.md. Steps are numbered `M<n>.<k>` and are in dependency order within a milestone. A step
+marked *(may split)* is expected to review as two PRs; where to cut is stated.
+
+Nothing is built yet.
+
+## Tracks
+
+```
+M0 ─> M1 ─> M2 ─┬─> M3 ─> M4 ─> M5 ──────────────┐
+                ├─> M6 (ADMM: M6.1–M6.6)         ├─> M10 ─> M12
+                ├─> M7 ─> M8                     │
+                ├─> M9 (M9.1–M9.5 need only M2)  │
+                └─> M11 (needs M4 for presolve) ─┘
+```
+
+- **M1** needs only M0. Within it, M1.9–M1.11 are not on M3's path and can follow later.
+- **M3**, **M6.1–M6.6**, **M7** and **M9.1–M9.5** each need only M2 and can proceed in parallel.
+- M6.7 onward (conic splitting) needs M5's projections for the cones beyond `NonNeg`; it can start
+  on LP and QP cones before M5.
+- M9.6 onward needs a solver to test against: M3 for LP and QP atoms, M5 for the rest.
+- M10 needs every solver it selects among; its rules for a missing solver degrade as §17.3 says, so
+  it does not wait for M11.
+
+## Every PR
+
+- Haddock on every new export (100% floor). An algorithmic module's Haddock names its sources by
+  §20 key. Doctests where an example is the clearest spec.
+- New modules are placed in their §2.6 layer. A new layering rule comes with
+  `lint/fixtures/{reported,allowed}` cases.
+- A kernel or a per-iteration path comes with a `tasty-bench` benchmark and a baseline row; the
+  allocation gate must pass (§4.6 rule 1).
+- A module that ports an upstream implementation carries the header of §20.3 item 2 and a row in
+  `THIRD-PARTY-NOTICES.md`.
+- A default taken from another solver is documented at the setting, with the solver and version.
+- Goldens, including iteration counts, are read before they are accepted, and the commit says why
+  the output is right. A bug fixed along the way adds a corpus case (§14.3).
+- A deferred decision whose trigger the step fires gets its answer in §18 in the same PR.
+
+---
+
+## M0 — infrastructure
+
+Exit: CI green on an empty-but-wired tree (§16).
+
+### M0.1 Skeleton
+
+- `cabal.project` and the six packages of §2.1, each a library with one stub module, a test suite
+  with one passing test in a `Test.*` module, and a `CLAUDE.md`.
+- `nesterov-prelude` and the mixins (§2.3); the two common stanzas in every `.cabal` (§2.4);
+  `scripts/check-common-stanzas.sh`.
+- Root `README.md`, `CLAUDE.md`, `CHANGELOG.md`, `LICENSE` (BSD-3-Clause, D12), `.gitignore`,
+  `.ormolu`. The README names the solvers the library is modelled on (§20.3 item 5).
+
+### M0.2 Lint and layering
+
+- `.hlint.yaml` with the extension arguments, the seven rules of §2.6 (the `modules:` restrictions
+  and the `functions:` restriction of rule 6), and `Control.Lens.**` banned.
+- `lint/fixtures/{reported,allowed}` with at least one case per rule; `lint/check-layering.sh`.
+
+### M0.3 CI
+
+- `.github/workflows/ci.yml`: steps 1–3 and 5–6 of §2.8 (build, test, doctest, hlint and the two
+  check scripts, ormolu), with the cabal store cached on the build plan, as in canopy.
+- `.github/renovate.json`, actions only.
+
+### M0.4 Haddock floor
+
+- `scripts/check-haddock.py` and CI step 7.
+
+### M0.5 Benchmark scaffolding and the allocation gate
+
+- A `tasty-bench` suite per library package with one trivial benchmark, `Bench.*` modules,
+  `-O2 -with-rtsopts=-T`; `bench/baseline/ghc-9.12.4.csv` per package.
+- `scripts/check-allocation.py` and CI step 8.
+
+### M0.6 The `checked` flag
+
+- The cabal flag in `nesterov-linalg` and `nesterov` (§2.7); one indexing module
+  (`Nesterov.LinAlg.Internal.Index`) that the kernels import, with a checked and an unchecked
+  version chosen by source directory, not CPP; and the second test run in CI.
+
+### M0.7 Notices
+
+- `THIRD-PARTY-NOTICES.md` (empty table, policy text of §20.3), `scripts/check-notices.py`, CI
+  step 9.
+
+### M0.8 Corpus runner
+
+- The format of `nesterov/test/corpus/` (a problem file and an expectation: outcome kind,
+  objective, iteration count, solver), a runner that is a test suite, and CI step 10 on an empty
+  corpus.
+
+### M0.9 Bibliography, licences and data terms
+
+- Check every unmarked entry of §20.2 against its publisher's page; the licences of §20.3 against
+  each repository; the terms of each benchmark set of §15.2. Correct §20 and mark what was checked;
+  empty §20.5's "not yet checked" paragraph.
+- Read [AA00] and [ART03] and correct §3.6 items 1 and 9 where memory was wrong.
+- No code.
+
+---
+
+## M1 — kernels
+
+Exit: §14.1 passes; the numeric LDLᵀ is within 2× of QDLDL on the benchmark matrices (§16).
+
+### M1.1 Vectors
+
+- `Nesterov.LinAlg.Vector`: `axpy`, `dot`, scaling, the 1-, 2- and ∞-norms, copies and fills, over
+  `Storable` vectors and their mutable forms in `ST` (D8), with phantom dimension tags (§4.1).
+- The non-finite check of §4.6 rule 5.
+- Properties against list implementations. Benchmarks; each allocates nothing.
+
+### M1.2 Sparse matrices
+
+- `Csc` and `SymCsc` with private constructors; the builder from triplets (sorted, duplicates
+  summed); validation; transpose; products `Ax`, `Aᵀx` and the symmetric product from an upper
+  triangle; symmetric permutation; column and row norms.
+- A dense reference matrix type in the test suite, used by every later kernel test.
+
+### M1.3 Linear operators
+
+- `LinOp` (§4.1), with instances for `Csc`, a diagonally scaled operator, and a user function.
+
+### M1.4 Symbolic analysis
+
+- The elimination tree, its postorder, and column counts of `L` [DavisBook ch. 4]; `nnz(L)` and the
+  flop estimate.
+- Properties: counts equal those of a dense symbolic factorization.
+
+### M1.5 Ordering
+
+- Approximate minimum degree [AMD], with dense rows deferred. A port: header and notices row.
+- Properties: the result is a permutation; fill is no worse than the natural order on a set of
+  fixed matrices and within a tolerance of recorded values (golden).
+
+### M1.6 Numeric LDLᵀ
+
+- The up-looking factorization of §4.3 with expected pivot signs, dynamic regularization and a
+  count of replaced pivots; in-place refactorization; forward, diagonal and backward solves. A port
+  of QDLDL: header and notices row.
+- Properties against the dense reference, including quasidefinite, singular and indefinite inputs.
+
+### M1.7 The linear-solver interface and refinement
+
+- `LinearSolver`: a record of `analyze`, `factor`, `refactor`, `solve`, with the sparse LDLᵀ as its
+  one implementation (D-deferred-1 adds others).
+- Iterative refinement against the unregularized matrix with the stalling test (§4.3), returning
+  the final residual norm.
+
+### M1.8 Partial refactorization
+
+- Refactor only the columns affected by a set of changed entries, by the elimination tree.
+- Property: equal, bit for bit, to a full refactorization.
+
+### M1.9 Dense factorizations
+
+- Cholesky, Bunch–Kaufman LDLᵀ and Householder QR on column-major dense matrices [GVL].
+
+### M1.10 Symmetric eigendecomposition
+
+- Tridiagonalization and implicit QL. Properties: orthogonality and reconstruction to a tolerance,
+  including repeated and clustered eigenvalues.
+
+### M1.11 Krylov methods
+
+- Conjugate gradients with a diagonal preconditioner; MINRES; LSQR and LSMR [LSQR, LSMR]; each as a
+  state machine with a warm start and a caller-supplied tolerance.
+- *(may split)* CG and MINRES first; the two least-squares methods second.
+
+### M1.12 The QDLDL comparison
+
+- `bench/reference/qdldl/`: a small C driver, built only by the benchmark script, that factors the
+  same matrices. A script that reports the ratio.
+- Profile and tune M1.6 (benchmark first, then ticky-ticky and `perf`, §15.3). Record the ratio in
+  §15.1. **Answer D-deferred-1's first trigger** either way.
+
+---
+
+## M2 — problems
+
+Exit: every Maros–Mészáros and Netlib problem loads; the verifier accepts reference solutions and
+rejects perturbed ones (§16).
+
+### M2.1 Cones, first set
+
+- `Nesterov.Cone`: the `Cone` sum type, product layout by offsets, and for `Zero`, `NonNeg` and
+  `Box`: dimension, dual, projection, distance (§5.3).
+- Properties: idempotence, Moreau's identity (§14.1).
+
+### M2.2 The conic problem
+
+- `Problem` with the phantom `space` index (§13.1), `mkProblem` and `ProblemError`, the
+  infinite-bound rule, and the constructors `lp` and `qp` (§5.1).
+
+### M2.3 Outcomes
+
+- `Claim`, `Solution`, the two certificates, `Measures`, `Outcome`, `StopReason`, `Report` (§5.4),
+  with constructors exported as §13.2 requires.
+
+### M2.4 The verifier
+
+- `Nesterov.Verify`: the tests of §6.6 for points and certificates, the presets and their reduced
+  tiers (D14).
+- Tests: hand-computed cases; exact rational recomputation on small problems (§14.2); a layering
+  fixture for §2.6 rule 4.
+
+### M2.5 Analysis
+
+- `Nesterov.Analyze`: the pass of §6.1 and the `Warning` type.
+
+### M2.6 The transformation stack and scaling
+
+- The `forward`/`backward` interface of §6.5.
+- Ruiz equilibration as its first instance (§6.4), with cone-compatible row factors.
+- Property: `backward` of an exact solution is an exact solution.
+
+### M2.7 MPS and QPS
+
+- `Nesterov.IO.Mps`: free and fixed MPS with ranges, bounds and negative-upper-bound conventions,
+  and the QPS quadratic section; a writer; round-trip properties.
+
+### M2.8 The oracle form
+
+- `Smooth`, `Composite`, `Simple` and `SmoothOutcome` (§5.2). Types only; M7 fills them.
+
+### M2.9 Benchmark data
+
+- `scripts/fetch-benchmarks.sh`, `bench/PINS` with a checksum, source and terms per archive (§20.4)
+  for Netlib (feasible and infeasible) and Maros–Mészáros; `_data/` gitignored.
+- A test, run nightly, that loads every problem and reports its analysis.
+
+### M2.10 The benchmark harness
+
+- `nesterov-bench run`: a set, a solver, settings; JSONL as in §15.3. `nesterov-bench report`:
+  failure rates, shifted geometric means, performance profiles.
+- `bench/reference/`: the pinned Python harness for Clarabel, OSQP, SCS and HiGHS writing the same
+  JSONL, with each result passed through `nesterov-bench verify` (§15.3, §15.4).
+- The nightly workflow.
+- *(may split)* the Haskell harness first; the reference harness and nightly job second.
+
+---
+
+## M3 — interior point, LP and QP
+
+Exit: at least 130 of 138 Maros–Mészáros problems `Solved Full`; every Netlib infeasible problem
+returns a verified certificate (§16).
+
+### M3.1 Solver interface and drivers
+
+- `setup`/`step`/`claim` (§1.4), `Settings`, `Hooks`, the pure and `IO` drivers, the iteration
+  record passed to the log callback.
+- A scripted solver for tests, which later exercises fallbacks (M4.8).
+
+### M3.2 The KKT system
+
+- Assembly of the matrix of §7.3 from `P`, `A` and a block-diagonal `H`, with a fixed pattern;
+  static regularization; the two-right-hand-side solve through M1.7; updating the `H` block through
+  M1.8.
+
+### M3.3 The embedding and the step
+
+- Residuals of §7.1, the initial point, the `NonNeg` scaling, the predictor–corrector with
+  `σ = (1 − α)³`, the step to the boundary (§7.2).
+- Tests: small LPs and QPs with known solutions; the per-iteration benchmark allocates nothing.
+
+### M3.4 Termination, certificates and `solve`
+
+- The in-solver tests of §7.4.
+- The first `solve`: scale, run, unscale, verify, and resume with tightened tolerances when only
+  unscaling failed (§6.6).
+- Tests: infeasible and unbounded problems return verified certificates.
+
+### M3.5 Regularization and remedies
+
+- Dynamic regularization thresholds and refinement tolerances tuned on the benchmark sets; the
+  set-back counters of §6.7 for this solver; the local remedies of §7.5.
+
+### M3.6 The `Box` cone
+
+- Two-sided rows without doubling `A` (§7.2); `qp` in OSQP's form goes through it.
+
+### M3.7 Corpus and first campaign
+
+- Netlib and Maros–Mészáros known-answer tests in the nightly job; a first set of corpus cases with
+  iteration goldens in CI.
+- The campaign against Clarabel; results and the per-problem failures recorded in §15.1.
+
+### M3.8 Dense columns and normal equations
+
+- Detection of dense columns and the Schur-complement solve [KDA96]; normal equations when the
+  symbolic analysis prefers them (§7.3).
+
+---
+
+## M4 — robustness
+
+Exit: §14.2 passes; no problem solved at M3 is lost; the failure rate on Maros–Mészáros is no worse
+than Clarabel's (§16).
+
+### M4.1 Presolve framework
+
+- The `Reduction` type, the stack, postsolve of primal and dual values (§6.2), and the
+  solution-preservation property over random stacks.
+
+### M4.2 Row and column reductions
+
+- Empty rows and columns, fixed variables, singleton rows to bounds, trivial infeasibility and
+  unboundedness.
+
+### M4.3 Bounds and duplicates
+
+- Duplicate rows, range tightening, bound tightening and forcing constraints on linear rows, free
+  and implied-free column singletons.
+
+### M4.4 Linear dependency
+
+- Removal of dependent equalities by rank-revealing sparse elimination [Andersen95]; inconsistent
+  dependent rows give a certificate.
+
+### M4.5 Presolve certificates
+
+- Every infeasibility or unboundedness concluded in presolve yields a certificate in the original
+  space, verified; on failure, presolve is abandoned for that solve (§6.2).
+
+### M4.6 The dualizer
+
+- Formation of the dual for linear and second-order cones as a transformation; the choice by
+  symbolic cost (§6.3); an override in `Settings`.
+
+### M4.7 Second chance and stalls
+
+- The reduced tier applied to best iterates; `Stalled` with its indication (§5.4, §6.6); set-back
+  limits (§6.7).
+
+### M4.8 Fallback
+
+- `Plan` as an ordered list with reasons, executed with warm starts between entries; the
+  interior-point fallbacks of §11.3. Tests with the scripted solver of M3.1.
+
+### M4.9 Metamorphic tests and hard generators
+
+- The properties of §14.2 and the generators of §14.3, in the test suite at small sizes and in the
+  nightly job at larger ones.
+
+### M4.10 The eliminator
+
+- The general eliminator with fill and pivot guards, off by default. Benchmark with it on.
+  **Answer D-deferred-5.**
+
+---
+
+## M5 — cones
+
+Exit: at least 90% `Solved` on the CBLIB and SDPLIB subsets, where a subset is the problems that
+Clarabel solves within the time limit, fixed and pinned in M5.3 and M5.5 (§16).
+
+### M5.1 Second-order cone
+
+- Interior tests, the Nesterov–Todd scaling, step length, projection and distance; the KKT block as
+  a dense block first.
+
+### M5.2 Sparse expansion
+
+- The diagonal-plus-rank-two expansion of the second-order block in the KKT matrix [ECOS] (from the
+  paper; §20.3).
+
+### M5.3 CBF
+
+- `Nesterov.IO.Cbf`: reader and writer for the cones of §5.3. CBLIB in `bench/PINS`; the subset
+  fixed.
+
+### M5.4 Semidefinite cone
+
+- Scaled-triangle storage, the Nesterov–Todd scaling from two Cholesky factors and an SVD, step
+  length, projection by M1.10.
+
+### M5.5 SDPA
+
+- `Nesterov.IO.Sdpa`: the sparse format. SDPLIB in `bench/PINS`; the subset fixed.
+
+### M5.6 Chordal decomposition
+
+- Aggregate sparsity pattern, chordal extension, clique tree, clique merging, the decomposed
+  problem as a transformation, and completion of the dual on the way back [VA15, COSMO].
+- *(may split)* decomposition without merging first; merging and completion second.
+
+### M5.7 Exponential cone
+
+- Barrier, gradient and Hessian products; dual scaling; the neighbourhood line search (§7.2);
+  projection by a scalar Newton iteration.
+
+### M5.8 Power cones
+
+- `Power` and `GenPower`, as M5.7.
+
+### M5.9 Primal–dual scaling
+
+- The scaling and higher-order corrector of [DA22] for the nonsymmetric cones; the dual scaling
+  kept as a remedy (§7.5). Compare on CBLIB and record.
+
+---
+
+## M6 — first-order
+
+Exit: the [OSQPBench] classes at `Low` and `Medium` with a failure rate no worse than OSQP's (§16).
+
+### M6.1 ADMM core
+
+- The iteration of §8.1 with a direct solve, the `ρ` vector, in-solver termination.
+
+### M6.2 Adaptation and infeasibility
+
+- `ρ` adaptation with numeric refactorization in place; infeasibility detection [Banjac19].
+
+### M6.3 Polishing
+
+- Active-set guess, the reduced KKT solve with refinement, acceptance by the verifier.
+
+### M6.4 Warm start and updates
+
+- Starting from a given point; updating `q`, `b` and bounds without refactoring, and values of `P`
+  and `A` with a numeric refactorization.
+
+### M6.5 Indirect variant
+
+- Conjugate gradients on the reduced system, warm-started, with the tolerance schedule.
+
+### M6.6 The OSQP benchmark classes
+
+- The seven generators of [OSQPBench] in `nesterov-bench`, the SuiteSparse lasso and Huber
+  problems and the parametric problems in `bench/PINS`; the campaign against OSQP.
+
+### M6.7 Conic splitting core
+
+- The embedding and Douglas–Rachford iteration of [SCS21] with a direct solve and the projections
+  of M2.1 and M5; certificates.
+
+### M6.8 Acceleration
+
+- Anderson acceleration with the safeguards of [AA20]; adaptive dual scale.
+
+### M6.9 Splitting, indirect
+
+- The matrix-free variant over `LinOp`.
+
+### M6.10 PDHG
+
+- The base iteration with diagonal preconditioning, adaptive step sizes, the primal weight and
+  adaptive restarts [PDLP].
+
+### M6.11 PDHG, completed
+
+- Infeasibility detection, feasibility polishing, and the restarted Halpern variant [cuPDLPx];
+  compare the two schemes and keep one as the default.
+
+---
+
+## M7 — smooth
+
+Exit: the known-answer suite; a standard unconstrained test set solved to gradient tolerance (§16).
+
+### M7.1 Line-search interface
+
+- The state machine of §9.1; backtracking and the exact search for quadratics; a suite of test
+  functions with known minimizers, shared by every later step.
+
+### M7.2 Moré–Thuente
+
+### M7.3 Hager–Zhang
+
+### M7.4 Gradient methods and the smooth driver
+
+- Gradient descent, Nesterov acceleration with adaptive restart; termination (§9.3); the drivers
+  for the oracle form.
+
+### M7.5 L-BFGS
+
+### M7.6 Nonlinear conjugate gradients
+
+### M7.7 Newton
+
+- Modified Cholesky for dense Hessians, regularized LDLᵀ (M1.7) for sparse ones.
+
+### M7.8 Newton–CG
+
+### M7.9 Newton with equality constraints
+
+### M7.10 L-BFGS-B
+
+### M7.11 Proximal operators
+
+- The library of §9.4, each with the test `prox` = argmin by a generic solver at random points.
+
+### M7.12 Proximal gradient and FISTA
+
+---
+
+## M8 — specialized
+
+Exit: each beats the general solver on its structure in the benchmarks (§16).
+
+### M8.1 Linear solve
+
+- Unconstrained and equality-constrained QPs by one refined KKT solve, with detection of
+  unboundedness and inconsistency as certificates.
+
+### M8.2 Least squares
+
+- Sparse least squares through the augmented system or normal equations, chosen by symbolic cost;
+  LSMR for operators; equality constraints and a Tikhonov term.
+
+### M8.3 Nonnegative least squares
+
+### M8.4 Lasso and elastic net
+
+- Coordinate descent with active-set cycling and screening [Glmnet]; a regularization path.
+
+### M8.5 Dual active set
+
+- [GoldfarbIdnani] for small dense strictly convex QPs with factor updates [DAQP]; warm start from
+  an active set.
+
+### M8.6 Scalar problems and projections
+
+- Brent's method and golden section; projections onto the simplex and norm balls.
+
+### M8.7 Benchmarks
+
+- For each of M8.1–M8.5, a benchmark against the interior-point method on its structure, with the
+  crossover sizes recorded for M10.4.
+
+---
+
+## M9 — the modelling language
+
+Exit: §14.5 passes; the continuous [CVXPYBench] problems match CVXPY's objective values (§16).
+
+### M9.1 Indices and the rules
+
+- The kinds, `Comp`, `Plus`, `Flip`, the sign families, `IsConvex`/`IsConcave`/`IsAffine`; `Expr`
+  and `Data` over a hashed `Term`; `Shape`; the `Internal` module and its layering fixture (§12.2).
+- `scripts/check-dcp-rejects.sh`, CI step 4, and the first rejected fixtures (§14.5). The prototype
+  of §12.2 is the starting point.
+
+### M9.2 Error placement
+
+- A `Valid` constraint on each atom's result so that the error is reported at the atom; the texts
+  of every `TypeError`, each with a fixture.
+
+### M9.3 Vector operators
+
+- `Nesterov.DCP.Linear`: the vector and metric rows of §12.5's table, with `linear`'s fixities;
+  `constant`, the `Data` constructors and `lit` (§12.4).
+
+### M9.4 Matrix operators and shapes
+
+- The matrix rows of the table; `pack` and `unpack`; shapes sized at run time; sparse `Data`.
+
+### M9.5 Models
+
+- `Model`, variables, constraints, `Dual`, `Query`, the rank-2 `solveModel` signature (§12.6),
+  with canonicalization stubbed.
+
+### M9.6 Canonicalization, linear
+
+- The canonicalizer with memoization on term hashes; affine atoms and the `NonNeg` atoms of §12.3;
+  `solveModel` end to end on LPs.
+
+### M9.7 Quadratic and second-order atoms
+
+- Quadratic forms kept in `P` (D1); the `SecondOrder` atoms; structure notes for the classifier.
+
+### M9.8 Exponential and power atoms
+
+### M9.9 Semidefinite atoms and constraints
+
+### M9.10 The dynamic interface
+
+- `DExpr`, `check`, `DcpError` (§12.8); the exhaustive agreement test between the type families and
+  `check` (§14.5).
+
+### M9.11 Atoms are what they claim
+
+- The numerical convexity, sign and monotonicity tests for every atom, and the
+  `minimize atom(x) subject to x = x₀` test.
+
+### M9.12 Parameters
+
+- `Param`, `compile`, `resolveWith` over sessions (§12.7; needs M10.5, or M6.4 for a first version).
+
+### M9.13 The CVXPY benchmark problems
+
+- The ten continuous problems of [CVXPYBench] written in this language, with objective values
+  compared to CVXPY's from the reference harness; a compile-time benchmark of a hundred-constraint
+  model (§17.4).
+
+---
+
+## M10 — front end
+
+Exit: automatic selection is within 10% of the best single solver's shifted geometric mean on every
+set (§16).
+
+### M10.1 Classification
+
+- Class, structure and size from the analysis and the symbolic factorization (§11.1).
+
+### M10.2 Capabilities
+
+- The table of §11.2 as data, and the test that exercises each claim.
+
+### M10.3 Selection
+
+- `plan` with the rules of §11.3, reasons, `explain`; the golden table of plans (§14.4).
+
+### M10.4 Thresholds
+
+- Tune every constant of §11.3 from the campaigns of M3.7, M6.6 and M8.7; record each with its
+  benchmark; remove "estimate" from §11.3.
+
+### M10.5 Sessions
+
+- `withSession`, `update`, `resolve` across the interior-point, ADMM and splitting solvers (§11.4).
+
+### M10.6 The oracle form
+
+- Selection among the methods of §9 by dimension, available derivatives and the `Simple` term.
+
+### M10.7 Campaign
+
+- Automatic selection against each single solver on every set; the exit measurement.
+
+---
+
+## M11 — simplex
+
+Exit: the Netlib feasible set solved to a basic solution; crossover from the interior-point
+solution on all of it (§16).
+
+### M11.1 Sparse LU
+
+- Markowitz pivoting with a threshold; forward and backward transformations with sparse right-hand
+  sides.
+
+### M11.2 Updates
+
+- Forrest–Tomlin updates and the refactorization triggers.
+
+### M11.3 Dual simplex, phase two
+
+- Bounded variables, the two-pass ratio test with bound flipping, basis bookkeeping.
+
+### M11.4 Phase one and the starting basis
+
+- A dual phase one; a crash basis.
+
+### M11.5 Pricing and degeneracy
+
+- Dual steepest edge [ForrestGoldfarb]; cost perturbation and its removal; the set-backs of §6.7.
+
+### M11.6 Warm starts
+
+- Start from a given basis; add rows and change bounds in a session and re-solve (§19.1's
+  requirement).
+
+### M11.7 Crossover
+
+- From an interior solution to a basis and a simplex clean-up [AY96]; rule 4 of §11.3.
+
+### M11.8 Campaign
+
+- Netlib and Mittelmann's LP sets against HiGHS.
+
+---
+
+## M12 — release
+
+Exit: §15.1's release targets met, or the gap explained in DESIGN.md (§16).
+
+### M12.1 The full campaign
+
+- Every set of §15.2 against every reference solver, on stated hardware; the report committed
+  under `bench/results/`.
+
+### M12.2 Hardening
+
+- One PR per failure class found in M12.1, each adding corpus cases. This step repeats until the
+  failure rates meet §15.1 or the remainder is explained.
+
+### M12.3 Results for [CVXPYBench]
+
+- A converter from this harness's JSONL to that repository's layout, written after reading its
+  contribution guide.
+
+### M12.4 Documentation
+
+- A tutorial per entry point (raw problems, the modelling language, smooth problems), as doctested
+  Haddock; a page mapping each solver to the papers to cite (§20.3 item 5).
+
+### M12.5 Packaging
+
+- **Answer D-deferred-2.** `cabal check` clean, `tested-with`, bounds, source distributions built
+  and tested in CI.
+
+### M12.6 Release 0.1
+
+- Changelog, tags, Hackage candidates, then the release.
