@@ -207,8 +207,9 @@ rejects perturbed ones (§16).
 
 - `Nesterov.Verify`: the tests of §6.6 for points and certificates, the presets and their reduced
   tiers (D14).
+- It measures the published `Outcome`, not solver state (§6.6, §3.7).
 - Tests: hand-computed cases; exact rational recomputation on small problems (§14.2); a layering
-  fixture for §2.6 rule 4.
+  fixture for §2.6 rule 4; the hand-checked certificates of Primal's `certificates.md` (§3.7).
 
 ### M2.5 Analysis
 
@@ -217,7 +218,8 @@ rejects perturbed ones (§16).
 ### M2.6 The transformation stack and scaling
 
 - The `forward`/`backward` interface of §6.5.
-- Ruiz equilibration as its first instance (§6.4), with cone-compatible row factors.
+- Ruiz equilibration as its first instance (§6.4), with cone-compatible row factors rounded to
+  powers of two; a property that the scaled entries equal `rᵢ dⱼ aᵢⱼ` exactly.
 - Property: `backward` of an exact solution is an exact solution.
 
 ### M2.7 MPS and QPS
@@ -241,6 +243,8 @@ rejects perturbed ones (§16).
   failure rates, shifted geometric means, performance profiles.
 - `bench/reference/`: the pinned Python harness for Clarabel, OSQP, SCS and HiGHS writing the same
   JSONL, with each result passed through `nesterov-bench verify` (§15.3, §15.4).
+- The timing discipline of §15.3: same timer boundaries for every solver, a discarded warm-up,
+  nanoseconds stored, tracing off, solvers interleaved in one session.
 - The nightly workflow.
 - *(may split)* the Haskell harness first; the reference harness and nightly job second.
 
@@ -320,8 +324,9 @@ than Clarabel's (§16).
 
 ### M4.4 Linear dependency
 
-- Removal of dependent equalities by rank-revealing sparse elimination [Andersen95]; inconsistent
-  dependent rows give a certificate.
+- Removal of dependent equalities by rank-revealing sparse elimination on `[A | b]` [Andersen95];
+  inconsistent dependent rows give a certificate. Corpus cases: `x = 2, 2x = 5`, and the presolve
+  cases of §3.7 (a negative reduced right-hand side; a certificate valid only for tightened bounds).
 
 ### M4.5 Presolve certificates
 
@@ -374,6 +379,7 @@ Clarabel solves within the time limit, fixed and pinned in M5.3 and M5.5 (§16).
 
 - `Nesterov.IO.Cbf`: reader and writer for the cones of §5.3. CBLIB in `bench/PINS`; the subset
   fixed.
+- Primal as an optional reference in `bench/reference/` (§15.4), pinned to a PyPI release.
 
 ### M5.4 Semidefinite cone
 

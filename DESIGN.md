@@ -23,7 +23,7 @@ project is not affiliated with him.
 | Part | Substance | § |
 | :--- | :--- | :--- |
 | Shape | The central decisions, the six packages, the pipeline | §1, §2 |
-| Prior art | Clarabel, OSQP, SCS, HiGHS, CVXPY, and what MOSEK does for robustness | §3 |
+| Prior art | Clarabel, OSQP, SCS, HiGHS, CVXPY, what MOSEK does for robustness, and Primal | §3 |
 | `nesterov-linalg` | Sparse and dense kernels: ordering, LDLᵀ, refinement, Krylov methods | §4 |
 | Problem forms | The conic form, the oracle form, cones, outcomes and certificates | §5 |
 | Robustness layer | Analysis, presolve, scaling, the dualizer, one verifier, fallback | §6 |
@@ -451,7 +451,104 @@ says which of the ill-posed cases the iterates indicate (11, §5.4); crossover (
 counting generalized to every solver as the trigger for fallback (13, §6.7); a problem analyzer that
 runs before every solve and returns warnings as data (14, §6.1).
 
-### 3.7 Others consulted
+### 3.7 Primal
+
+PrimalSolver [Primal] is a general solver in C99 that depends only on `libc` and `libm`. It is
+licensed under Apache-2.0 and has one author. Its API is modelled on MOSEK's environment and task,
+and it has Python and Julia (JuMP) bindings. It reads MPS, CPLEX LP, OPF and CBF. The repository
+started in September 2026, and the revision read here (`9a7d987`, 2026-12-03) has about 72,000
+lines of C, a test program with about 1,500 numbered cases and 171 examples that check their own
+results. Its algorithm guide (`algorithms/`) is the most useful part to read: each chapter
+describes a method, measures it against the code at a stated revision and lists its failure modes.
+Some benchmark and research notes are in Italian.
+
+**Coverage.** Primal covers more problem classes than this design. It solves LP, convex QP and
+QCQP (each quadratic encoded as a rotated cone), SOCP, SDP, exponential and power cones, MILP,
+MIQP, and mixed-integer conic problems, including integer variables with PSD constraints. It also
+has disjunctive constraints, SOS1/SOS2, and semi-continuous and semi-integer variables. This design
+leaves out everything with integers (§0.2, §19.1). It adds what Primal lacks: first-order and
+splitting solvers (§8), smooth and oracle problems (§9), chordal decomposition (§7.3),
+parametric sessions (§11.4) and a modelling language (§12).
+
+**How it is built.**
+
+1. **First-match dispatch on model contents** (`opt_routes`). Integers or SOS go to branch and
+   bound. PSD blocks go to an NT interior point, then to a tangent-cut outer approximation if that
+   fails. Quadratic rows become rotated cones. Exponential and power cones go to a native-barrier
+   interior point, and SOC to its own interior point. Everything else follows the LP/QP path. Size
+   thresholds then choose the engine. For an LP, that is a dense tableau simplex, a dense IPM or a
+   sparse normal-equations IPM. For a QP with `n > 150` and `m ≤ 600`, it is a sparse augmented
+   KKT; otherwise a dense one.
+2. **The general routes are not homogeneous.** A homogeneous self-dual embedding exists only for
+   PSD and scalar blocks, is off by default, and is described as experimental. When a conic route
+   ends without a point, the infeasibility verdict comes from two LP relaxations. One contains the
+   cones, and its infeasibility proves the model's. The other lies inside the cones, and a recession
+   direction of it proves the model unbounded. The tableau simplex is the only engine that produces
+   its own Farkas or recession vector. The interior-point routes offer their last iterate as a
+   candidate.
+3. **Many recognizers for narrow structures.** Fixed-diagonal SDPs are solved in closed form with a
+   measured certificate, and graph theta problems by an independent set and a clique partition.
+   Some binary moment SDPs have rank-one dual certificates, and 2×2 PSD blocks with shared diagonals
+   reduce to an LP. Exponential epigraphs with fixed scales over up to 64 free variables get a
+   reduced Newton method, and some power-cone losses reduce to LP. The README describes others.
+4. **Every published certificate is measured** (`ray_publish`). A candidate is scaled to
+   `max|·| = 1` and tested against tolerances relative to the column sums of `|A|` and to `‖b‖₁`.
+   A dual ray is tested again on the user's own rows and bounds, after presolve. A status that names
+   a certificate is reported only with its vector. When a verdict has no vector, the solution
+   status stays `UNKNOWN`, and the verdict can be read only as a problem status.
+5. **Scaling uses powers of two.** Four passes of row-then-column RMS equilibration round each
+   factor to `2^k`, with `|k| ≤ 24`. Scaling and unscaling are therefore exact, and a test checks
+   that every scaled entry equals `rᵢ dⱼ aᵢⱼ` bit for bit. Termination is tested on the scaled
+   problem (§3.6 item 7).
+6. **Each reduced solve is checked against the unreduced system.** After eliminating bound rows or
+   condensing a QP, the solve is checked against the full equations to `10⁻⁹`, and the full system
+   is refactored if the check fails. A refinement round is kept only if it lowers the residual.
+7. **Testing** runs the whole suite at `-O0` to `-O3`, without FMA contraction, and under
+   ASan/UBSan. The notes record failures that appeared in only one of these builds.
+
+Its notes record defects that §6 is designed to prevent, which supports that design:
+
+- Presolve negated no right-hand sides, so some rows reached the engine with `b < 0`. This gave
+  wrong `OPTIMAL` answers on 8 of 20,000 random feasible LPs.
+- Bound tightening derived bounds that the engine then proved infeasible. The Farkas vector was
+  published although it certified the derived problem, not the user's.
+- The native SDP route published a correct internal dual but left the scalar reduced costs at
+  zero. Through the public getters, the published stationarity violation was about 6.
+- An embedding's residuals included the terms proportional to `θ`. A point satisfied them while
+  its residual on the original problem was `4.4·10⁻⁸`.
+
+Each defect is a claim that was not measured on the original problem as the user receives it.
+
+**Taken:**
+
+- **The rank test for dependent equalities includes the right-hand side.** Primal's notes show that
+  a test on `A` alone discards a contradiction such as `x = 2` and `2x = 5`. The dependency check
+  of §6.2 therefore tests rank on `[A | b]`. A row that is dependent in `A` but not in `[A | b]`
+  makes the problem infeasible, and its certificate is checked like any other.
+- **The verifier measures the published `Outcome`.** It reads the record the user receives, not the
+  solver's internal state, so the reduced-cost defect above cannot recur (§6.6).
+- **Ruiz factors are rounded to powers of two** in §6.4, so scaling and unscaling are exact.
+- **Its worked examples and measured traces become regression cases.** The infeasible and
+  unbounded LP, SOC and SDP examples in its `certificates.md` have hand-checked certificates, and
+  the presolve examples above have known answers. They go into the corpus of §14.3.
+- **Its benchmark harness lessons** (§15.3).
+
+**Not taken:**
+
+- **Dispatch by model contents and size thresholds.** §11 selects solvers from declared
+  capabilities and the exact cost of the symbolic factorization.
+- **Narrow recognizers as a route to speed.** The largest gains in Primal's tables come from them.
+  Its own timeout recheck records `theta1` falling from 4.76 s to 1.1 ms and `LogExpCR-n20-m400`
+  from 2.57 s to 3.1 ms when a dedicated path was added. §10 admits a specialized solver only for
+  a structure that users write. The verifier would catch a recognizer's wrong answer, but each
+  recognizer adds code to maintain and test, and it helps only problems of its exact shape.
+- **Infeasibility through outer approximations and tangent cuts.** The embedding (§7.1) gives a
+  certificate as part of the solve. The relaxation tests of item 2 are noted for §19.8 as a
+  diagnostic for `Stalled` outcomes. Their logic is sound because each test is chosen so that its
+  answer is a statement about the model.
+- **Behaviour switched by environment variables** (`GMB_*`). Settings are typed values (§11.4).
+
+### 3.8 Others consulted
 
 ECOS [ECOS] (the sparse expansion of the second-order cone in the KKT matrix; the exponential cone
 in a small solver), CVXOPT [CVXOPT] (Nesterov–Todd scalings in code-ready form), QDLDL [OSQP] (the
@@ -658,7 +755,7 @@ Reductions, each with an inverse that restores primal and dual values [AA95, Ach
 | Remove empty rows and columns; detect trivial infeasibility and unboundedness | on |
 | Remove fixed variables; turn singleton rows into bounds | on |
 | Remove duplicate rows; tighten ranges | on |
-| Remove linearly dependent equalities (rank-revealing sparse elimination) [Andersen95] | on |
+| Remove linearly dependent equalities (rank-revealing sparse elimination on `[A \| b]`, so an inconsistent row is found, not dropped; §3.7) [Andersen95] | on |
 | Bound tightening and forcing constraints (linear rows only) | on |
 | Eliminate free and implied-free column singletons | on |
 | The general eliminator (substituting out free variables with more than one entry) | **off** |
@@ -685,8 +782,9 @@ problems, or when `P ≠ 0`.
 Ruiz equilibration [Ruiz01] of the KKT matrix `[[P, Aᵀ], [A, 0]]`: diagonal `D` and `E` with
 `P̂ = DPD`, `Â = EAD`, iterated a fixed number of times, with factors clamped to `[10⁻⁴, 10⁴]`, and a
 scalar for the objective. `E` must commute with the cone: one factor per second-order, semidefinite,
-exponential or power block. The scaling is skipped when the analysis finds the data already
-equilibrated.
+exponential or power block. Each factor is rounded to a power of two, so scaling and unscaling
+change only exponents and are exact (§3.7). The scaling is skipped when the analysis finds the data
+already equilibrated.
 
 Scaled and original quantities have different types (§13.1), so a residual of the working problem
 cannot be compared with a tolerance of the original one by accident.
@@ -730,6 +828,8 @@ A primal infeasibility certificate `z`, normalized so that `bᵀz = −1`, must 
 - **The second chance.** When a solver stops without passing (a stall, a limit, a numerical
   failure), its best iterate is measured against the reduced tier. Passing gives `Solved Reduced`;
   failing gives `Stopped` with the measures. An outcome never says more than was measured.
+- The verifier measures the `Outcome` as published, the record the user reads, not a solver's
+  internal state, so a value that is right inside and wrong in the report is caught (§3.7).
 - The verifier shares no code with the solvers beyond the matrix–vector product and the cone
   distance (§2.6 rule 4), and it is the most heavily tested module in the library.
 
@@ -1346,6 +1446,17 @@ gitignored `_data/`. Nothing is vendored; each set's terms are in §20.4.
   a failure counted at the time limit; and performance profiles [DolanMore]. A run counts as solved
   only if *this library's verifier* accepts the returned point at the requested accuracy, for every
   solver including the references, so that a loose claim is not rewarded.
+- **Timing discipline**, from the harness defects that Primal's benchmark notes record (§3.7):
+  - Every solver's set-up and solve are timed separately and reported with the same boundaries, so
+    one solver's set-up is never inside the timer while another's is outside.
+  - One discarded warm-up solve runs per problem. The first solve was about 1.6× slower there.
+  - Times are stored in nanoseconds and rounded only for display. Rounding to 0.1 ms once reversed
+    which solver was faster in a row.
+  - Tracing is off in timed runs.
+  - Runs of different solvers are interleaved in one session, because the references moved by 10
+    to 17% between sessions on the same machine.
+  - Whole sets are reported, never a subset of instances chosen afterwards.
+  - A specialized solver (§10) is evaluated on instances other than those that motivated it.
 - **Profiling** follows the project's Haskell performance practice: `tasty-bench` first, then
   ticky-ticky for allocation and `perf` for time, before any change.
 
@@ -1353,7 +1464,9 @@ gitignored `_data/`. Nothing is vendored; each set's terms are in §20.4.
 
 `bench/reference/` is a small Python harness, pinned (§2.8), that reads the same problem files,
 runs Clarabel, OSQP, SCS and HiGHS directly (and MOSEK when a licence is present), and writes the
-same JSONL. It runs nightly and by hand, and never in the required CI path. A converter to the
+same JSONL. Primal [Primal] is an optional reference for CBLIB and SDPLIB, installed from its
+PyPI wheel (§3.7). It is not a target of §15.1, and its published results are not used in place of
+this harness's own runs. The harness runs nightly and by hand, and never in the required CI path. A converter to the
 result layout of [CVXPYBench] is part of M12, so that results can be contributed there.
 
 ---
@@ -1518,7 +1631,9 @@ form through the `ad` package.
 
 Irreducible infeasible subsystems from a certificate; sensitivity ranges from a basis; facial
 reduction as a preprocessing step for the ill-posed cases that §5.4 can at present only indicate
-[PFA17].
+[PFA17]. For a `Stalled` conic outcome, a verdict from two linear relaxations, after [Primal] (§3.7):
+one outer, whose infeasibility proves the model's, and one inner, whose recession direction proves
+unboundedness.
 
 ### 19.9 Reach
 
@@ -1594,6 +1709,7 @@ Where to start for each part of the library. Full entries are in §20.2.
 - [SkajaaYe] A. Skajaa, Y. Ye. A homogeneous interior-point algorithm for nonsymmetric convex conic optimization. *Math. Programming* 150, 2015.
 - [Tuncel01] L. Tunçel. Generalization of primal-dual interior-point methods to convex optimization problems in conic form. *Found. Comput. Math.* 1, 2001.
 - [Hypatia] C. Coey, L. Kapelevich, J. P. Vielma. Solving natural conic formulations with Hypatia.jl. *INFORMS J. Comput.* 34(5), 2022.
+- [Primal] ✓ G. Minardi. PrimalSolver, revision `9a7d987` (2026-12-03), with its algorithm guide (`algorithms/`), benchmark report (`BENCHMARKS.md`, `docs/benchmarks.md`) and notes (`docs/`). https://github.com/c-vision/Primal
 - [Ipopt] A. Wächter, L. T. Biegler. On the implementation of an interior-point filter line-search algorithm for large-scale nonlinear programming. *Math. Programming* 106, 2006.
 - [IPX] ✓ L. Schork, J. Gondzio. Implementation of an interior point method with basis preconditioning. *Math. Programming Computation* 12, 603–635, 2020.
 - [HiPO] ✓ F. Zanetti, J. Gondzio. A factorisation-based regularised interior point method using the augmented system. arXiv:2508.04370, 2025.
@@ -1689,6 +1805,7 @@ Where to start for each part of the library. Full entries are in §20.2.
 | CVXPY https://www.cvxpy.org | Apache-2.0 | Atom library and canonicalizations as a reference for §12 |
 | `linear` ✓ https://hackage.haskell.org/package/linear | BSD-3-Clause | Dependency of `nesterov-dcp`; operator names and fixities mirrored (§12.5) |
 | ECOS, CVXOPT | GPL-3.0 | **Papers and documentation only.** Their source is not consulted for code, because the licence is incompatible with this project's |
+| PrimalSolver ✓ https://github.com/c-vision/Primal | Apache-2.0 | Prior art (§3.7): documentation and benchmark notes read; source consulted for design only, nothing ported. Optional benchmark reference (§15.4) |
 | MOSEK | proprietary | Public documentation and papers only (§3.6) |
 
 **Policy** (D12).
@@ -1719,7 +1836,8 @@ paper: [MM], [Netlib], [CBLIB], [SDPLIB], [OSQPBench], [CVXPYBench], [Mittelmann
 Checked on 2026-11-12 against the sources: the feature descriptions of Clarabel, OSQP, SCS, HiGHS
 and CVXPY in §3.1–§3.5; every statement about MOSEK in §3.6 against [MosekDoc], [AndersenHSD] and
 MOSEK's own publication list; Clarabel's settings; the contents of [OSQPBench] and [CVXPYBench]; the
-✓ entries above; and the type-level claims of §12.2 and §12.5 by compiling a prototype.
+✓ entries above; the description of Primal in §3.7 against its repository at `9a7d987`
+(2026-12-03, checked that day); and the type-level claims of §12.2 and §12.5 by compiling a prototype.
 
 Not yet checked: bibliographic details of the unmarked entries; the licences of OSQP, QDLDL,
 SuiteSparse AMD, CVXPY, ECOS and CVXOPT, which are stated from memory; the terms of the benchmark
