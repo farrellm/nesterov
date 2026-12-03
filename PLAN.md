@@ -12,7 +12,7 @@ Nothing is built yet.
 
 ```
 M0 ─> M1 ─> M2 ─┬─> M3 ─> M4 ─> M5 ──────────────┐
-                ├─> M6 (ADMM: M6.1–M6.6)         ├─> M10 ─> M12
+                ├─> M6 (ADMM: M6.1–M6.6)         ├─> M10 ─> M12 ─> M13 ─> M14 ─> M15
                 ├─> M7 ─> M8                     │
                 ├─> M9 (M9.1–M9.5 need only M2)  │
                 └─> M11 (needs M4 for presolve) ─┘
@@ -25,6 +25,9 @@ M0 ─> M1 ─> M2 ─┬─> M3 ─> M4 ─> M5 ──────────�
 - M9.6 onward needs a solver to test against: M3 for LP and QP atoms, M5 for the rest.
 - M10 needs every solver it selects among; its rules for a missing solver degrade as §17.3 says, so
   it does not wait for M11.
+- **M13** (MILP and MIQP) needs M11's warm-started dual simplex and starts after release 0.1 (D16).
+  M13.1–M13.3 need only M4 and may be written earlier if a track is idle.
+- **M14** needs M13, M5's cones and M9's modelling language.
 
 ## Every PR
 
@@ -672,7 +675,7 @@ solution on all of it (§16).
 
 ### M11.6 Warm starts
 
-- Start from a given basis; add rows and change bounds in a session and re-solve (§19.1's
+- Start from a given basis; add rows and change bounds in a session and re-solve (§21's
   requirement).
 
 ### M11.7 Crossover
@@ -717,3 +720,133 @@ Exit: §15.1's release targets met, or the gap explained in DESIGN.md (§16).
 ### M12.6 Release 0.1
 
 - Changelog, tags, Hackage candidates, then the release.
+
+---
+
+## M13 — MILP and MIQP
+
+Exit: the MILP and MIQP corpus of §21.9 at its known optima; on the MIPLIB subset, a solved count no
+worse than half of HiGHS's (§16).
+
+### M13.1 The mixed problem
+
+- `MixedProblem`, `VarKind`, `Sos`, `mkMixedProblem` (§21.2); `MixedOutcome` and `Exhausted`
+  (§21.3). Types and validation only.
+
+### M13.2 The incumbent verifier
+
+- In `Nesterov.Verify`: rounding with the integrality tolerance, then rows and cones at the preset,
+  and SOS and semi-continuous conditions exactly (§21.3). Disjunctions follow in M14.3.
+- Tests: the hand-built points of §21.9.
+
+### M13.3 Safe bounds
+
+- The dual bound of [NeumaierShcherbina04] for a dual point with a measured residual and finite
+  variable bounds; the fallback to a verified dual objective.
+- Property: never above the exact rational optimum of random bounded LPs, with the dual perturbed.
+
+### M13.4 MPS integrality
+
+- `MARKER INTORG`, the `BV`, `LI`, `UI` and `SC` bounds, and the `SOS` section in
+  `Nesterov.IO.Mps`; round trips. The small MIPLIB instances and the MIPLIB subset in `bench/PINS`,
+  with the subset fixed before any measurement (§21.9).
+
+### M13.5 The search
+
+- `Nesterov.Mixed.Search`: nodes as bound changes plus a warm start, `step` as one node, best-bound
+  selection with plunging, node-limit and time-limit stops, `Report` (§21.5).
+- Most-fractional branching as a placeholder; pruning on M13.3's bounds; incumbent polishing.
+- Tests: the brute-force property of §21.9 on random binary problems; node counts as goldens.
+
+### M13.6 Integer presolve
+
+- The root reductions of §21.4 and the clique table; each reduction's inverse for points.
+- Metamorphic: presolve on and off give the same outcome kind and objective.
+
+### M13.7 Branching
+
+- Reliability pseudo-costs initialized by strong branching [AchterbergKochMartin05]; SOS branching
+  [BealeTomlin70]; semi-continuous branching.
+
+### M13.8 Cuts
+
+- Gomory mixed-integer [Gomory60], MIR [MarchandWolsey01], knapsack cover, clique, implied bound;
+  the safety checks of §21.5; separation rounds at the root.
+- *(may split)* Gomory and MIR first; covers, cliques and implied bounds second.
+
+### M13.9 Heuristics
+
+- Rounding, diving, the feasibility pump [FGL05], RINS [DRL05]; work limits; the seeded generator.
+
+### M13.10 MIQP
+
+- The active set (§10.1) and the interior-point method as node solvers; `plan`'s node-solver choice
+  (§21.6).
+- The convex MIQP instances of QPLIB in `bench/PINS`.
+
+### M13.11 Front end and settings
+
+- `MixedSettings` with the defaults of §21.6, each checked against its source; `plan`'s rule for
+  integer structure; sessions' `addRows` and `changeBounds`.
+
+### M13.12 Campaign
+
+- The corpus of §21.9 and the MIPLIB subset against HiGHS and SCIP, with every reference incumbent
+  verified. **Answer D-deferred-11** if its trigger fires.
+
+---
+
+## M14 — mixed-integer conic
+
+Exit: on the CBLIB mixed-integer subset, a solved count no worse than Pajarito's; the [CVXPYBench]
+MIP problems match (§16).
+
+### M14.1 Branch and bound over the interior-point method
+
+- The interior-point method as a node solver for conic relaxations, with infeasible nodes closed by
+  its certificates [Bonmin08].
+
+### M14.2 Outer approximation
+
+- The MILP master over M13's search; `K*` cuts from the fixed-integer subproblem's dual or
+  certificate [Pajarito]; disaggregated second-order cones [LYBV16]; the choice and the fallback
+  between M14.1 and M14.2 in `plan` (§21.5).
+- CBF `INT` in `Nesterov.IO.Cbf`; the CBLIB mixed-integer subset fixed in `bench/PINS`.
+
+### M14.3 Disjunctions
+
+- `Disjunction` in `MixedProblem`; branching on disjuncts; big-M from bounds under the limit; the
+  perspective hull [Balas79, CeriaSoares99]; the verifier's disjunction check.
+- Tests: the three treatments give the same outcome on small disjunctive problems.
+
+### M14.4 `MixedModel`
+
+- `intVar`, `boolVar`, `semiCont`, `sos1`, `sos2`, `disjunction`, `implies`, `liftModel`,
+  `solveMixed`, `MixedModelOutcome` (§21.7), with should-not-compile fixtures for integer constructs
+  in `Model` and for `dual` in `MixedModel`.
+
+### M14.5 Campaign
+
+- CBLIB mixed-integer against Pajarito and Primal; the [CVXPYBench] MIP problems against CVXPY's
+  references.
+
+---
+
+## M15 — release 0.2
+
+Exit: §21.9's sets reported against every reference (§16).
+
+### M15.1 The mixed-integer campaign
+
+- Every set of §21.9 against every reference, on stated hardware; the report under
+  `bench/results/`.
+
+### M15.2 Hardening
+
+- One PR per failure class found in M15.1, each adding corpus cases, as M12.2.
+
+### M15.3 Documentation and release
+
+- A tutorial for mixed-integer models; the citation page extended to §21's sources; changelog,
+  Hackage candidates, then the release.
+

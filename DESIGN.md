@@ -33,10 +33,11 @@ project is not affiliated with him.
 | Type discipline | Where compile-time guarantees replace runtime checks, collected | §13 |
 | Plans | Testing, benchmarks, milestones, risks, decisions, future work | §14–§19 |
 | Sources | Algorithms, software, data, and attribution | §20 |
+| Mixed-integer programming | Integer, semi-continuous and SOS variables, disjunctions; branch and cut; outer approximation | §21 |
 
 ### 0.2 What this does not cover
 
-Mixed-integer programming, nonconvex optimization, GPU execution, multi-threaded factorization,
+Nonconvex optimization (including nonconvex MIQP), GPU execution, multi-threaded factorization,
 arbitrary-precision arithmetic, automatic differentiation of user functions, and bindings from other
 languages. Each is in §19 with what the design must not foreclose. Problems are finite-dimensional
 and deterministic, with `Double` data.
@@ -122,6 +123,7 @@ not DCP does not compile. A runtime-checked variant covers models whose structur
                               │
                               ▼   working space
         IPM │ ADMM │ conic splitting │ PDHG │ simplex │ specialized     §7–§10
+        (with integers: branch and cut, calling the above at its nodes   §21)
                               │   claim: point or certificate
                               ▼
           unscale ─> undualize ─> postsolve            §6.5
@@ -176,9 +178,9 @@ A root `cabal.project` lists six packages, each in a directory of its own name:
 | :--- | :--- | :--- |
 | `nesterov-prelude` | `Nesterov.Prelude`: relude through mixins (§2.3) | `relude` |
 | `nesterov-linalg` | `Nesterov.LinAlg.*`: vectors, CSC matrices, ordering, LDLᵀ, dense factorizations, Krylov methods (§4) | `vector`, `primitive` |
-| `nesterov` | `Nesterov.*`: problem forms, cones, the robustness layer, every solver, the front end (§5–§11) | `nesterov-linalg`, `vector`, `optics-core` |
+| `nesterov` | `Nesterov.*`: problem forms, cones, the robustness layer, every solver, the front end, branch and cut (§5–§11, §21) | `nesterov-linalg`, `vector`, `optics-core` |
 | `nesterov-dcp` | `Nesterov.DCP.*`: the modelling language (§12) | `nesterov`, `linear` |
-| `nesterov-io` | `Nesterov.IO.*`: MPS, QPS, CBF and SDPA readers and writers | `nesterov`, `bytestring` |
+| `nesterov-io` | `Nesterov.IO.*`: MPS, QPS, CBF and SDPA readers and writers, with integrality (§21.8) | `nesterov`, `bytestring` |
 | `nesterov-bench` | The benchmark harness and its executables (§15). Not published. | all of the above, `aeson` |
 
 **Why split there.** The trigger is dependency divergence, as in canopy (its §2.1). `linear` brings
@@ -253,7 +255,8 @@ By module name, across packages:
    `Nesterov.Problem.Original`, `Nesterov.Presolve.**` or `Nesterov.Frontend.**`. A solver cannot
    report an unverified result, because it cannot construct an `Outcome` (§13.2).
 3. **Solvers do not see each other.** `Nesterov.Solver.X.**` is imported only by itself,
-   `Nesterov.Frontend.**`, `Test.**` and `Bench.**`. Shared machinery lives in `Nesterov.Cone.**`,
+   `Nesterov.Frontend.**`, `Nesterov.Mixed.**` (branch and cut drives node solvers, §21.5),
+   `Test.**` and `Bench.**`. Shared machinery lives in `Nesterov.Cone.**`,
    `Nesterov.KKT.**` and `Nesterov.Solver.Common.**`.
 4. **`Nesterov.Verify` imports no solver, presolve or scaling module.** It is independent of what it
    checks.
@@ -372,7 +375,7 @@ with simplex.
 **Taken:** the dual revised simplex as the LP method for warm starts and basic solutions (§10.5);
 crossover (§10.6); the choice between augmented system and normal equations as something the solver
 decides per problem (§7.3); the placement of PDLP as a method for scale, not a default (§11.3).
-HiGHS's MIP solver is the model for §19.1.
+HiGHS's MIP solver is the model for §21.
 
 ### 3.5 CVXPY
 
@@ -465,8 +468,8 @@ Some benchmark and research notes are in Italian.
 **Coverage.** Primal covers more problem classes than this design. It solves LP, convex QP and
 QCQP (each quadratic encoded as a rotated cone), SOCP, SDP, exponential and power cones, MILP,
 MIQP, and mixed-integer conic problems, including integer variables with PSD constraints. It also
-has disjunctive constraints, SOS1/SOS2, and semi-continuous and semi-integer variables. This design
-leaves out everything with integers (§0.2, §19.1). It adds what Primal lacks: first-order and
+has disjunctive constraints, SOS1/SOS2, and semi-continuous and semi-integer variables. §21 covers
+the same list. This design adds what Primal lacks: first-order and
 splitting solvers (§8), smooth and oracle problems (§9), chordal decomposition (§7.3),
 parametric sessions (§11.4) and a modelling language (§12).
 
@@ -1027,7 +1030,7 @@ recognizing the structure (§11.1); none is needed for correctness.
 
 The simplex (10.5) is the largest item in the library after the interior-point method and is
 scheduled late (§16). It is in scope because basic solutions, exact warm starts and the
-reoptimization that mixed-integer programming needs (§19.1) all depend on it.
+reoptimization that mixed-integer programming needs (§21) all depend on it.
 
 ---
 
@@ -1063,8 +1066,9 @@ A test asserts that each solver solves a small instance of every class it claims
 ### 11.3 Selection
 
 `plan :: Request -> Classified -> Plan` is a pure, total function. A `Plan` is an ordered list of
-(solver, settings) with the **reason** for each, so `explain` can print why. Rules, first match
-first:
+(solver, settings) with the **reason** for each, so `explain` can print why. Integer, SOS,
+semi-continuous or disjunctive structure selects branch and cut before any rule below, and the rules
+then choose its node solver (§21.6). Rules, first match first:
 
 | # | If | Then | Because |
 | :--- | :--- | :--- | :--- |
@@ -1336,6 +1340,7 @@ value-level rules are the second implementation that §14.5 compares the type fa
 | 13.8 | A program that is not DCP does not compile | §12 |
 | 13.9 | Results exist only when solved | `Outcome` and `ModelOutcome` are sums carrying their evidence (§5.4) |
 | 13.10 | Unchecked indexing is confined | hlint `functions:` restriction (§2.6 rule 6); the `checked` flag (§2.7) |
+| 13.11 | A continuous model cannot acquire integer variables, and a mixed-integer outcome has no duals to read | `intVar` and its relatives exist only in `MixedModel`; constraints there return no `Dual` (§21.7) |
 
 ---
 
@@ -1429,7 +1434,8 @@ gitignored `_data/`. Nothing is vendored; each set's terms are in §20.4.
 | [OSQPBench]: the Maros–Mészáros set [MM] | QP | The hard set, at `High`; the first exit condition (§16) |
 | [OSQPBench]: lasso and Huber problems from SuiteSparse matrices | QP | Large and sparse |
 | [OSQPBench]: parametric problems | QP | Sessions and warm starts (§11.4) |
-| [CVXPYBench]: twelve seeded models over LP, QP, SOCP, SDP and MIP | mixed | The modelling language end to end; MIP problems wait for §19.1 |
+| [CVXPYBench]: twelve seeded models over LP, QP, SOCP, SDP and MIP | mixed | The modelling language end to end; the MIP problems at M14 (§21.9) |
+| MIPLIB 2017 subset, QPLIB convex MIQP, CBLIB mixed-integer [MIPLIB2017, QPLIB, CBLIB] | MILP, MIQP, MI-conic | Branch and cut (§21.9) |
 | Netlib LP, feasible and infeasible [Netlib] | LP | IPM, simplex, certificates |
 | CBLIB [CBLIB] | SOCP, exponential, power | Cones |
 | SDPLIB [SDPLIB] | SDP | Semidefinite cones, chordal decomposition |
@@ -1488,9 +1494,13 @@ result layout of [CVXPYBench] is part of M12, so that results can be contributed
 | **M10** front end | Classification, capabilities, `plan`, fallbacks, sessions, tuned thresholds, `explain` | Automatic selection is within 10% of the best single solver's shifted geometric mean on every set |
 | **M11** simplex | Sparse LU with updates, dual revised simplex, crossover | Netlib feasible set solved to a basic solution; crossover from IPM on all of it |
 | **M12** release | The full benchmark campaign against the reference solvers, hardening from it, documentation, Hackage 0.1 | §15.1's release targets met or the gap explained in this document |
+| **M13** MILP and MIQP | `MixedProblem`, the incumbent verifier and safe bounds, integer presolve, branch and cut over the dual simplex and active set, heuristics, SOS and semi-continuous branching, MPS integrality | The MILP and MIQP corpus at its known optima; the MIPLIB subset with a solved count no worse than half of HiGHS's |
+| **M14** mixed-integer conic | Outer approximation with `K*` cuts, branch and bound over the IPM, disjunctions and their reformulations, CBF integrality, `MixedModel` in `nesterov-dcp` | The CBLIB mixed-integer subset with a solved count no worse than Pajarito's; the [CVXPYBench] MIP problems match |
+| **M15** release 0.2 | The mixed-integer campaign, hardening, documentation | §21.9's sets reported against every reference |
 
 M1 is the only strict prefix. After M2, the tracks M3→M4→M5, M6, M7→M8 and M9 are largely
-independent; PLAN.md gives the edges.
+independent; PLAN.md gives the edges. M13 needs M11 (the dual simplex) and M12; M14 needs M13, M5
+and M9.
 
 ---
 
@@ -1531,6 +1541,15 @@ unpresolved problem, never a wrong `Solved`.
 
 *Mitigation:* pins with checksums (§2.8); the nightly job fails loudly on a missing archive.
 
+### 17.7 Branch and cut is a project of its own, and its errors are quiet
+
+A MIP solver's speed comes from decades of tuned presolve, cuts and heuristics, and its wrong answers
+come from invalid cuts and unsafe pruning, which return a plausible objective with no visible
+failure. *Mitigation:* after 0.1, so that it does not delay the continuous solvers; incumbents
+verified and polished, pruning only on safe bounds, and cuts never trusted for feasibility (§21.3);
+the brute-force tests of §21.9; exit conditions relative to HiGHS and Pajarito, not to the
+commercial solvers.
+
 ---
 
 ## 18. Decisions
@@ -1554,6 +1573,8 @@ unpresolved problem, never a wrong `Solved`.
 | D13 | Solvers are deterministic: no parallelism and fixed summation order, so iteration counts are goldens | §4.6, §14.3 |
 | D14 | Tolerances are presets with a reduced tier, not independent knobs | §6.6 |
 | D15 | The six packages, split on dependency divergence | §2.1 |
+| D16 | Mixed-integer programming is in scope (2026-12-03): MILP, convex MIQP and mixed-integer conic, with SOS, semi-continuous variables and disjunctions, after release 0.1 | §21 |
+| D17 | A node is pruned only on a safe bound or a verified certificate; an incumbent is verified in the original space after polishing | §21.3 |
 
 ### 18.2 Deferred
 
@@ -1569,6 +1590,7 @@ unpresolved problem, never a wrong `Solved`.
 | D-deferred-8 | 32-bit indices in sparse matrices | Memory traffic showing in profiles of large problems |
 | D-deferred-9 | Apache-2.0 for the whole project, which carries a patent grant and matches most upstreams | **Answered 2026-11-12**: no, BSD-3-Clause (D12). Reopen only if a port becomes large enough that per-file licences are awkward |
 | D-deferred-10 | A QP solver of the proximal or augmented-Lagrangian family (§19.7) | The Maros–Mészáros failures at M4 concentrating on degenerate problems that such methods handle |
+| D-deferred-11 | Conflict analysis, restarts and symmetry handling in branch and cut | The M13 campaign showing that the unsolved MIPLIB problems are dominated by infeasible subtrees or symmetry |
 
 ---
 
@@ -1576,21 +1598,8 @@ unpresolved problem, never a wrong `Solved`.
 
 ### 19.1 Mixed-integer programming
 
-Branch and cut over the solvers here, after the model of HiGHS (§3.4) and [Achterberg07]:
-
-- **MILP and MIQP:** LP relaxations by the dual simplex (§10.5), whose warm start from the parent's
-  basis is what makes a search tree affordable; this is the reason the simplex is in scope at all.
-  Then presolve for integers [Achterberg20], cutting planes (Gomory mixed-integer, mixed-integer
-  rounding, cover, clique), branching rules (reliability pseudo-costs), primal heuristics
-  (rounding, diving, feasibility pump, RINS), and conflict analysis.
-- **Mixed-integer conic:** outer approximation with conic certificates over a MILP solver
-  [Pajarito], or branch and bound with the interior-point method at the nodes for small problems.
-- **In the modelling language:** integrality as one more type index on a variable, with the
-  relaxation's DCP check unchanged.
-- **What the design must not foreclose:** sessions that add rows and bounds and re-solve from a
-  basis (§11.4 already has the shape); presolve reductions that record enough to be undone for a
-  subproblem; solvers interruptible between steps (§1.4), which a tree search needs.
-- Benchmarks: MIPLIB 2017, and the two MIP problems of [CVXPYBench].
+Moved into scope on 2026-12-03: §21 (D16). What remains future: a parallel tree search (§19.2,
+D-deferred-6), nonconvex MIQP, and integer problems with oracle constraints.
 
 ### 19.2 Parallelism and GPUs
 
@@ -1674,7 +1683,7 @@ Where to start for each part of the library. Full entries are in §20.2.
 | Cone representations of atoms (§12.3) | [Cookbook] | [BenTalNemirovski] |
 | Robustness in practice (§3.6, §6) | [MosekDoc] | [AA00], [PFA17] |
 | Benchmarking (§15) | [OSQP] §8 | [DolanMore], [OSQPBench] |
-| Mixed-integer programming (§19.1) | [Achterberg07] | [Achterberg20], [Pajarito] |
+| Mixed-integer programming (§21) | [Achterberg07] | [Achterberg20], [Pajarito], [NeumaierShcherbina04], [Bonmin08] |
 
 ### 20.2 Bibliography
 
@@ -1782,6 +1791,17 @@ Where to start for each part of the library. Full entries are in §20.2.
 **Mixed-integer programming, benchmarking and data**
 
 - [Achterberg20] T. Achterberg, R. E. Bixby, Z. Gu, E. Rothberg, D. Weninger. Presolve reductions in mixed integer programming. *INFORMS J. Comput.* 32(2), 2020.
+- [AchterbergKochMartin05] T. Achterberg, T. Koch, A. Martin. Branching rules revisited. *Operations Research Letters* 33(1), 2005.
+- [Balas79] E. Balas. Disjunctive programming. *Annals of Discrete Mathematics* 5, 1979.
+- [BealeTomlin70] E. M. L. Beale, J. A. Tomlin. Special facilities in a general mathematical programming system for non-convex problems using ordered sets of variables. *Proc. 5th International Conference on Operational Research*, 1970.
+- [Bonmin08] P. Bonami et al. An algorithmic framework for convex mixed integer nonlinear programs. *Discrete Optimization* 5(2), 2008.
+- [CeriaSoares99] S. Ceria, J. Soares. Convex programming for disjunctive convex optimization. *Math. Programming* 86, 1999.
+- [DRL05] E. Danna, E. Rothberg, C. Le Pape. Exploring relaxation induced neighborhoods to improve MIP solutions. *Math. Programming* 102, 2005.
+- [FGL05] M. Fischetti, F. Glover, A. Lodi. The feasibility pump. *Math. Programming* 104, 2005.
+- [Gomory60] R. E. Gomory. An algorithm for the mixed integer problem. RAND report RM-2597, 1960.
+- [LYBV16] M. Lubin, E. Yamangil, R. Bent, J. P. Vielma. Extended formulations in mixed-integer convex programming. *IPCO*, 2016.
+- [MarchandWolsey01] H. Marchand, L. A. Wolsey. Aggregation and mixed integer rounding to solve MIPs. *Operations Research* 49(3), 2001.
+- [NeumaierShcherbina04] A. Neumaier, O. Shcherbina. Safe bounds in linear and mixed-integer linear programming. *Math. Programming* 99, 2004.
 - [Pajarito] C. Coey, M. Lubin, J. P. Vielma. Outer approximation with conic certificates for mixed-integer convex problems. *Math. Programming Computation* 12, 2020.
 - [DolanMore] E. D. Dolan, J. J. Moré. Benchmarking optimization software with performance profiles. *Math. Programming* 91, 2002.
 - [OSQPBench] ✓ OSQP developers. *osqp_benchmarks.* https://github.com/osqp/osqp_benchmarks
@@ -1790,6 +1810,8 @@ Where to start for each part of the library. Full entries are in §20.2.
 - [Netlib] D. M. Gay. Electronic mail distribution of linear programming test problems. *Mathematical Programming Society COAL Newsletter* 13, 1985.
 - [CBLIB] H. A. Friberg. CBLIB 2014: a benchmark library for conic mixed-integer and continuous optimization. *Math. Programming Computation* 8, 2016.
 - [SDPLIB] B. Borchers. SDPLIB 1.2, a library of semidefinite programming test problems. *Optimization Methods and Software* 11, 1999.
+- [MIPLIB2017] A. Gleixner et al. MIPLIB 2017: data-driven compilation of the 6th mixed-integer programming library. *Math. Programming Computation* 13, 2021.
+- [QPLIB] F. Furini et al. QPLIB: a library of quadratic programming instances. *Math. Programming Computation* 11, 2019.
 - [Mittelmann] H. D. Mittelmann. Benchmarks for optimization software. https://plato.asu.edu/bench.html
 
 ### 20.3 Software, licences and the attribution policy
@@ -1800,7 +1822,9 @@ Where to start for each part of the library. Full entries are in §20.2.
 | OSQP https://osqp.org | Apache-2.0 | Algorithm of §8.1 from [OSQP] |
 | QDLDL https://github.com/osqp/qdldl | Apache-2.0 | **Ported**: the LDLᵀ of §4.3 follows its algorithm |
 | SCS ✓ https://github.com/cvxgrp/scs | MIT | Algorithm of §8.2 from [SCS21]; cone projections |
-| HiGHS ✓ https://github.com/ERGO-Code/HiGHS | MIT | Design reference for §10.5, §10.6 and §19.1 |
+| HiGHS ✓ https://github.com/ERGO-Code/HiGHS | MIT | Design reference for §10.5, §10.6 and §21; default MIP tolerances (§21.6); reference solver |
+| SCIP https://scipopt.org | Apache-2.0 | Reference solver for §21; design per [Achterberg07] |
+| Pajarito.jl https://github.com/jump-dev/Pajarito.jl | MPL-2.0 | Algorithm of §21.5's outer approximation from [Pajarito]; reference solver |
 | SuiteSparse AMD https://github.com/DrTimothyAldenDavis/SuiteSparse | BSD-3-Clause | **Ported**: the ordering of §4.2 follows [AMD] and its reference implementation |
 | CVXPY https://www.cvxpy.org | Apache-2.0 | Atom library and canonicalizations as a reference for §12 |
 | `linear` ✓ https://hackage.haskell.org/package/linear | BSD-3-Clause | Dependency of `nesterov-dcp`; operator names and fixities mirrored (§12.5) |
@@ -1829,7 +1853,8 @@ Where to start for each part of the library. Full entries are in §20.2.
 
 Benchmark problems are fetched, not redistributed (§15.2). Each set's source and terms are recorded
 next to its pin in `bench/PINS` when the set is first added (PLAN M2.9), and results cite the set's
-paper: [MM], [Netlib], [CBLIB], [SDPLIB], [OSQPBench], [CVXPYBench], [Mittelmann].
+paper: [MM], [Netlib], [CBLIB], [SDPLIB], [OSQPBench], [CVXPYBench], [Mittelmann], [MIPLIB2017],
+[QPLIB].
 
 ### 20.5 What was checked
 
@@ -1840,7 +1865,252 @@ MOSEK's own publication list; Clarabel's settings; the contents of [OSQPBench] a
 (2026-12-03, checked that day); and the type-level claims of §12.2 and §12.5 by compiling a prototype.
 
 Not yet checked: bibliographic details of the unmarked entries; the licences of OSQP, QDLDL,
-SuiteSparse AMD, CVXPY, ECOS and CVXOPT, which are stated from memory; the terms of the benchmark
+SuiteSparse AMD, CVXPY, ECOS, CVXOPT, SCIP and Pajarito.jl, which are stated from memory; the
+solver defaults quoted in §21.6; the terms of the benchmark
 sets. PLAN M0.9 checks all three before any code cites them. The description of what [AA00] and
 [ART03] contain beyond their titles (§3.6 items 1 and 9) is from memory of the papers and is checked
 in the same step.
+
+---
+
+## 21. Mixed-integer programming
+
+Integer variables, and the constructs built on them, were moved into scope on 2026-12-03 (D16).
+This section is numbered after §20 so that the numbers of §1–§20 stay stable (§2.9). Its solvers
+live in `nesterov` under `Nesterov.Mixed.**`, because they add no dependency (D15). They are
+scheduled after release 0.1, as milestones M13–M15 (§16).
+
+### 21.1 What is covered
+
+| Class | Relaxation | Node solver |
+| :--- | :--- | :--- |
+| MILP | LP | dual simplex (§10.5), warm-started from the parent's basis |
+| Convex MIQP (`P ⪰ 0`) | QP | dual active set (§10.1) when small and dense; otherwise the interior-point method |
+| Mixed-integer conic: second-order, exponential, power and semidefinite cones, with or without `P` | the conic form (P) | outer approximation over the MILP solver, or the interior-point method at each node (§21.5) |
+
+On top of integer variables, the problem may have:
+
+- **Semi-continuous variables** (`x = 0` or `l ≤ x ≤ u`, with `l > 0`) and **semi-integer
+  variables** (the same, with `x` also integral).
+- **SOS1 and SOS2 sets**: ordered sets of variables in which at most one, or at most two adjacent
+  ones, are nonzero.
+- **Disjunctive constraints.** One of several conic constraint blocks must hold:
+  `∨ₖ (Aₖ x + sₖ = bₖ, sₖ ∈ Kₖ)`. An indicator constraint (`z = 1 ⇒ block`, with `z` binary) is
+  the disjunction of the block and `z = 0`.
+
+The continuous relaxation must be convex. A nonconvex `P` is reported as `NotConvex`, as in §5.1.
+Nonconvex MIQP, and integer problems with oracle constraints (§5.2), remain outside the scope.
+
+### 21.2 The problem
+
+```haskell
+data MixedProblem = MixedProblem
+  { relaxation   :: Problem              -- (P), §5.1
+  , lower, upper :: Vector Double        -- variable bounds, ±∞ allowed
+  , kinds        :: Vector VarKind
+  , sos          :: [Sos]                -- Sos1 or Sos2, each with its variables and weights
+  , disjunctions :: [Disjunction]        -- each a list of (A_k, b_k, K_k) blocks
+  }
+
+data VarKind = Continuous | Integer | SemiContinuous | SemiInteger
+
+mkMixedProblem :: MixedData -> Either ProblemError MixedProblem
+```
+
+Variable bounds are kept beside (P), not encoded as its rows. Branching changes them at every node,
+and each node solver takes them in its own form: as bounded variables in the simplex, and as a
+`Box` block for the others. `mkMixedProblem` checks the integer bounds and rounds them inward. A
+semi-continuous variable must have a finite upper bound, and an SOS weight vector must be strictly
+increasing. Each disjunct's variables must have finite bounds, either given or derived by presolve,
+before a reformulation can be used (§21.4).
+
+### 21.3 Outcomes and the verifier
+
+A mixed-integer solve has no short proof of optimality: the proof is the search tree. The outcome
+therefore says exactly what was measured and what was only enumerated:
+
+```haskell
+data MixedOutcome
+  = Optimal     Incumbent Bound Measures          -- relative gap within the setting
+  | Feasible    Incumbent Bound StopReason Measures
+  | Infeasible  Exhausted
+  | Unbounded   DualCertificate Incumbent Measures -- a ray of the relaxation, and a feasible point
+  | NoIncumbent Bound StopReason
+```
+
+- **The incumbent is verified in the original space.** Its integer variables are first rounded to
+  integers. The verifier then checks every row and cone at the accuracy preset (§6.6), and every
+  SOS set, semi-continuous variable and disjunction exactly given the rounded values. Before an
+  incumbent is accepted, it is **polished**: the integer variables are fixed at their rounded values
+  and the continuous problem is solved again. That solution is verified like any continuous outcome.
+  A rounded point that fails is not an incumbent.
+- **Nodes are pruned only on safe bounds** (D17). A node's lower bound is the objective of a dual
+  point of its relaxation, corrected for that point's measured dual residual, after
+  [NeumaierShcherbina04]. Bounding that correction needs finite variable bounds, so a node with free
+  variables uses the verified dual objective of a `Solved` outcome. A node is infeasible only when
+  its relaxation returns a verified certificate. A relaxation that ends `Stopped` is branched on,
+  never pruned.
+- **`Bound`** is the smallest safe bound over the open nodes. The reported gap is computed from
+  `Bound` and the verified incumbent.
+- **`Infeasible` carries `Exhausted`**, not a certificate: the node count and the reason each leaf
+  was closed. Every leaf was closed by a verified certificate or a safe bound, but the enumeration
+  itself is not checked again. The `Accuracy` of §5.4 does not apply, and the type says so.
+- **`Unbounded`** is reported for MILP and MIQP only: a verified ray of the relaxation together
+  with a verified incumbent proves unboundedness when the data is rational, and `Double` data is
+  rational. For conic problems the same pair proves nothing, so the search continues or stops with
+  `Feasible`.
+- **Cuts are not trusted for feasibility.** The incumbent is checked against the original rows,
+  never against rows added by cuts. An invalid cut can therefore cost optimality, which shows as a
+  wrong `Bound`, but it cannot produce an infeasible answer. §21.4 limits how cuts are made.
+
+`Report` (§5.4) adds the node count, the cuts added by family, the source of each incumbent (a
+relaxation, a heuristic by name, or the user's start) and the history of the gap.
+
+### 21.4 Presolve and reformulation
+
+At the root only, and each reduction invertible for points (§6.5) [Achterberg20]:
+
+| Reduction | Default |
+| :--- | :--- |
+| Round integer bounds; tighten bounds through rows, rounding inward for integers | on |
+| Coefficient tightening on rows with integer variables | on |
+| Dual fixing, and fixing by reduced cost against the incumbent | on |
+| Clique detection on binary variables, into a clique table that cuts and probing share | on |
+| Probing on binary variables, with a work limit | on |
+| The continuous reductions of §6.2 on continuous columns | on |
+
+A reduction that is valid only for integral points (rounding, coefficient tightening) is undone
+for the incumbent but has no inverse for duals. A mixed-integer outcome has no duals, so nothing is
+lost.
+
+**Disjunctions** are handled in one of three ways, chosen per disjunction by size:
+
+1. **Branching** on the disjuncts, the way SOS sets are branched on. This is always available.
+2. **Big-M**, with constants computed from the variable bounds, never given by the user. It is used
+   only when those constants are below a limit (default `10⁴` times the largest row norm), because
+   large constants are the classic source of numerical failure in MIP.
+3. **The convex hull** through the perspective of each conic disjunct [Balas79, CeriaSoares99]. It
+   is exact for bounded disjuncts and stays conic, since the perspective of a cone constraint is a
+   cone constraint. It is used when the disjunction is small, because it copies the variables once
+   per disjunct.
+
+Semi-continuous and semi-integer variables become a binary and two bounds only if that is requested.
+By default they are branched on directly, which needs no new variable.
+
+### 21.5 Branch and cut
+
+The search follows [Achterberg07] and the design of HiGHS's MIP solver (§3.4).
+
+- **One `step` is one node** (§1.4). The search is therefore interruptible, resumable, and as
+  deterministic as the rest of the library (D13). Its node counts are goldens. Heuristics that
+  randomize use a generator seeded from the settings.
+- **Nodes** store bound changes relative to their parent, together with the parent's basis or
+  active set for the warm start. Node selection is best bound, with plunging: after branching, the
+  search dives into a child until the dive's bound is worse than the best by a set fraction.
+- **Branching:** reliability pseudo-costs, initialized by strong branching with an iteration limit
+  [AchterbergKochMartin05]. SOS sets are split on a weighted position [BealeTomlin70]. A
+  semi-continuous variable is split into `x = 0` and `l ≤ x ≤ u`. A disjunction is split into its
+  disjuncts.
+- **Cuts**, separated in rounds at the root and sparingly in the tree: Gomory mixed-integer cuts
+  from the simplex tableau [Gomory60], mixed-integer rounding [MarchandWolsey01], knapsack covers,
+  cliques from the clique table, and implied bounds. Each cut passes **safety checks** before it is
+  added:
+  - The cut is scaled.
+  - A coefficient below `10⁻¹²` times the largest is removed, and the right-hand side is relaxed by
+    the most that coefficient could contribute over the variable's bounds.
+  - The ratio of the largest to the smallest coefficient must be at most `10⁶`.
+  - A cut that cuts off the incumbent is discarded and counted as a set-back (§6.7).
+- **Primal heuristics:** simple and shift rounding, fractional and coefficient diving, the
+  feasibility pump [FGL05], and RINS [DRL05]. Each runs with a work limit. Every point a heuristic
+  proposes goes through the incumbent verification of §21.3.
+- **Mixed-integer conic**, by two algorithms selected by `plan` (§21.6):
+  - **Outer approximation with conic certificates** [Pajarito]. A MILP master over a polyhedral
+    outer approximation of the cones is solved by this section's own MILP search. At each integer
+    point it proposes, the continuous conic subproblem is solved with the integers fixed, and the
+    subproblem's dual (or its certificate, if infeasible) gives `K*` cuts that are valid for the
+    whole problem. Second-order cones are disaggregated first [LYBV16]. It is the default, because
+    the master keeps the simplex's warm starts.
+  - **Branch and bound with the interior-point method at the nodes** [Bonmin08]. It is used for
+    small problems, and when outer approximation stalls (a set-back of §6.7). Semidefinite cones,
+    whose polyhedral approximations converge slowly, start here when the PSD blocks are small.
+- A user's start point, if given, is verified like any heuristic's and, if it passes, becomes the
+  first incumbent.
+
+### 21.6 The front end and settings
+
+Classification (§11.1) adds the variable kinds, the SOS sets and the disjunctions. The capabilities
+of §11.2 gain a column for node solvers. A solver offers itself as a node solver if it warm-starts
+from changed bounds (dual simplex, active set), or if it is the interior-point method, which does
+not but certifies infeasible nodes. `plan` puts one rule before those of §11.3: integer, SOS,
+semi-continuous or disjunctive structure selects branch and cut, and §11.3's rules then choose the
+node solver for the relaxation's class.
+
+`MixedSettings` extends `Settings` (§11.4):
+
+| Setting | Default | Source |
+| :--- | :--- | :--- |
+| Relative gap | `10⁻⁴` | HiGHS's `mip_rel_gap` and Gurobi's `MIPGap` |
+| Absolute gap | `10⁻⁶` | HiGHS's `mip_abs_gap` |
+| Integrality tolerance | `10⁻⁶`, applied before rounding and polishing | HiGHS's `mip_feasibility_tolerance` |
+| Node limit, time limit | none | |
+| Big-M limit for disjunctions | `10⁴` × the largest row norm | this design (§21.4) |
+
+The defaults are checked against each solver's documentation in PLAN M0.9's way, and each is
+documented at the setting (§20.3 item 4). Sessions (§11.4) gain `addRows` and `changeBounds`, which
+the search uses internally and a user can use to re-solve after a change. A re-solve reuses the last
+incumbent as a start.
+
+### 21.7 In the modelling language
+
+Integrality changes no DCP rule, because the rules are about the relaxation. An integer variable is
+an ordinary affine expression. What changes is the model and its outcome:
+
+```haskell
+intVar     :: (Shape f) => MixedModel m (Expr m f 'Affine 'AnySign)
+boolVar    :: (Shape f) => MixedModel m (Expr m f 'Affine 'NonNeg)    -- bounds [0, 1]
+semiCont   :: (Shape f) => Data f 'NonNeg -> Data f 'NonNeg -> MixedModel m (Expr m f 'Affine 'NonNeg)
+sos1, sos2 :: Expr m f 'Affine g -> Data f 'AnySign -> MixedModel m ()   -- variables, weights
+disjunction :: [Model m ()] -> MixedModel m ()       -- each disjunct is a block of DCP constraints
+implies     :: Expr m Identity 'Affine 'NonNeg -> Model m () -> MixedModel m ()  -- boolVar ⇒ block
+
+liftModel  :: Model m a -> MixedModel m a
+solveMixed :: MixedSettings -> (forall m. MixedModel m (Objective m, Query m a)) -> MixedModelOutcome a
+```
+
+Integer constructs exist only in `MixedModel`, so a continuous model cannot acquire one by
+accident, and `solveModel`'s outcome keeps its shape. Constraints in a `MixedModel` return no `Dual`
+handle, because a mixed-integer solution has no duals. `MixedModelOutcome a` has the shape of
+`MixedOutcome`: `a` exists under `Optimal`, `Feasible` and `Unbounded`, and in every case it is read
+from the polished incumbent. Parameters (§12.7) work unchanged. `resolveWith` re-solves from the
+last incumbent.
+
+### 21.8 Formats
+
+`nesterov-io` reads and writes integrality in MPS (`MARKER INTORG`, and the `BV`, `LI`, `UI`, `SC`
+bounds) and its `SOS` section; integrality in CBF (`INT`); and indicator constraints in neither,
+since neither format has them. An LP-format reader is not planned.
+
+### 21.9 Testing and benchmarks
+
+- **The verifier** gains the incumbent checks of §21.3, tested like the rest of it (§14.2) on
+  hand-built points: one non-integral within and one beyond the tolerance, a violated SOS2 set, a
+  semi-continuous variable inside `(0, l)`, and a point that satisfies no disjunct.
+- **Safe bounds:** for random LPs with bounded variables, the safe bound never exceeds the exact
+  rational optimum, including when the dual point is perturbed.
+- **Brute force:** for random problems with at most twelve binary variables, enumeration with the
+  continuous solver gives the exact optimum. The search must reach it, or report a `Bound` and an
+  incumbent that bracket it.
+- **Metamorphic** (§14.2): the outcome kind and objective are unchanged by permuting variables,
+  scaling continuous columns by powers of two, adding a redundant integer variable, and switching
+  presolve, cuts or heuristics off.
+- **Corpus** (§14.3): the small public instances that Primal reports (§3.7), such as `flugpl`, `gt2`,
+  `p0201`, `syn05m`, `batchdes` and `ex1223a`, with their known optima.
+- **Sets** (§15.2): a fixed subset of MIPLIB 2017 [MIPLIB2017], chosen by size and by HiGHS's
+  solve time, plus the classic small instances; the convex MIQP instances of QPLIB [QPLIB]; the
+  mixed-integer instances of CBLIB [CBLIB]; and the two MIP problems of [CVXPYBench]. Each subset is
+  chosen once, before measurement, and recorded in `bench/PINS` (§15.3).
+- **Metrics:** problems solved within the time limit; the shifted geometric mean of time, with a
+  10-second shift as in MIPLIB's convention; the gap at the limit for unsolved problems.
+- **References** (§15.4): HiGHS and SCIP for MILP and MIQP, Pajarito for mixed-integer conic, and
+  Primal (§3.7) for all three. Every reference's incumbent passes through this library's verifier
+  before it is counted.
