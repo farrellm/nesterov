@@ -16,6 +16,11 @@ M0 ─> M1 ─> M2 ─┬─> M3 ─> M4 ─> M5 ──────────�
                 ├─> M7 ─> M8                     │
                 ├─> M9 (M9.1–M9.5 need only M2)  │
                 └─> M11 (needs M4 for presolve) ─┘
+
+M15 ─┬─> M16 ─┐
+     ├─> M17 ─┴─> M18 ─┐
+     ├─> M19 ──────────┼─> M21 (release 0.3) ─> M22 ─> M23 ─> M24 (release 0.4)
+     └─> M20 ──────────┘
 ```
 
 - **M1** needs only M0. Within it, M1.9–M1.11 are not on M3's path and can follow later.
@@ -28,6 +33,12 @@ M0 ─> M1 ─> M2 ─┬─> M3 ─> M4 ─> M5 ──────────�
 - **M13** (MILP and MIQP) needs M11's warm-started dual simplex and starts after release 0.1 (D16).
   M13.1–M13.3 need only M4 and may be written earlier if a track is idle.
 - **M14** needs M13, M5's cones and M9's modelling language.
+- **M16–M20** (nonconvex, local and black box) start after release 0.2 (D18). That is a choice of
+  order, not a dependency. M16 needs only M7 and M1.9; M17 needs M9; M18 needs M16 and M17; M19
+  needs M9.12, M10 and M11; M20 needs M7.10 and M1.9. Of these, M16, M17, M19 and M20 can proceed in
+  parallel.
+- **M22** (global) needs M13's search, M5's semidefinite cone, M17 and M18. **M23** needs M22 and
+  M14.
 
 ## Every PR
 
@@ -52,7 +63,7 @@ Exit: CI green on an empty-but-wired tree (§16).
 
 ### M0.1 Skeleton
 
-- `cabal.project` and the six packages of §2.1, each a library with one stub module, a test suite
+- `cabal.project` and the seven packages of §2.1, each a library with one stub module, a test suite
   with one passing test in a `Test.*` module, and a `CLAUDE.md`.
 - `nesterov-prelude` and the mixins (§2.3); the two common stanzas in every `.cabal` (§2.4);
   `scripts/check-common-stanzas.sh`.
@@ -147,7 +158,11 @@ Exit: §14.1 passes; the numeric LDLᵀ is within 2× of QDLDL on the benchmark 
 - The up-looking factorization of §4.3 with expected pivot signs, dynamic regularization and a
   count of replaced pivots; in-place refactorization; forward, diagonal and backward solves. A port
   of QDLDL: header and notices row.
-- Properties against the dense reference, including quasidefinite, singular and indefinite inputs.
+- The inertia mode of §4.3 (D24): wrong-sign or small pivots reported, not replaced. It is cheap
+  now and used from M18.
+- Properties against the dense reference, including quasidefinite, singular and indefinite inputs;
+  in inertia mode, the reported inertia equals that of the test suite's dense reference whenever
+  every pivot has its expected sign.
 
 ### M1.7 The linear-solver interface and refinement
 
@@ -233,6 +248,8 @@ rejects perturbed ones (§16).
 ### M2.8 The oracle form
 
 - `Smooth`, `Composite`, `Simple` and `SmoothOutcome` (§5.2). Types only; M7 fills them.
+- `Smooth`'s fields are laid out as the unconstrained case of `Nonlinear` (§22.3), so that M16 and
+  M18 extend it without a breaking change.
 
 ### M2.9 Benchmark data
 
@@ -850,3 +867,338 @@ Exit: §21.9's sets reported against every reference (§16).
 - A tutorial for mixed-integer models; the citation page extended to §21's sources; changelog,
   Hackage candidates, then the release.
 
+---
+
+## M16 — trust region and nonlinear least squares
+
+Exit: every Moré–Garbow–Hillstrom problem to gradient tolerance from its standard start; every NIST
+StRD nonlinear regression problem from both starts with at least as many correct digits as MINPACK
+(§16). Starts after release 0.2 (D18).
+
+### M16.1 Bibliography, licences and data terms for §22
+
+- M0.9's procedure for everything §20.5 lists as added on 2026-12-09: the "Nonconvex optimization"
+  entries of §20.2, the software rows of §20.3 from Ipopt to COCO, the terms of §22.13's sets, and
+  the statements of §22.2 about other systems. Correct and mark them.
+- No code.
+
+### M16.2 Local outcomes and the KKT verifier
+
+- `LocalOutcome`, `Order`, `LocalSolution`, `InfeasiblePoint` (§22.5), with constructors exported
+  as §13.2 requires for `Outcome`.
+- In `Nesterov.Verify`: the first-order KKT tests at the presets, and the second-order test by the
+  inertia of the active-set KKT matrix.
+- Tests: the hand-built points of §22.13, including a saddle point that passes first order only.
+
+### M16.3 Trust-region interface and Steihaug–CG
+
+- The trust-region state machine (radius update, acceptance ratio) beside §9.1's line searches;
+  Steihaug–CG over Hessian–vector products [Steihaug83].
+
+### M16.4 Moré–Sorensen and bounds
+
+- The exact subproblem for small dense problems through M1.10 [MoreSorensen83]; the projected step
+  for bounds; the trust-region row of §11.3's oracle selection (M10.6).
+
+### M16.5 Least-squares form and Levenberg–Marquardt
+
+- The residual form; Levenberg–Marquardt with Moré's scaling [More78], with steps through M8.2's
+  sparse least squares or LSMR.
+
+### M16.6 Robust losses and geodesic acceleration
+
+- Huber, Cauchy, soft-ℓ₁ and arctan losses with the correction of [Triggs00]; geodesic acceleration
+  [Transtrum12] as an option.
+
+### M16.7 Campaign
+
+- MGH and NIST StRD in `bench/PINS`; the reference harness runs SciPy's `least_squares` and
+  `minimize` (§22.13); results recorded in §22.13.
+
+---
+
+## M17 — expressions and derivatives
+
+Exit: derivatives equal exact rational evaluation on random graphs; the cost ratios of [Griewank08]
+met by benchmark (§16).
+
+### M17.1 `Nesterov.Expr`
+
+- Move the untyped term from `Nesterov.DCP.Internal` to `Nesterov.Expr` in `nesterov` (D20, §2.6
+  rule 5), with the layering fixture updated. The typed layer is unchanged.
+- The nonconvex atoms of §22.4, each with its domain, smoothness flag and derivative rules; the
+  hash-consed graph and its topological order.
+
+### M17.2 Interval evaluation
+
+- Interval extensions of every atom with outward rounding by one ulp per operation (§22.4); interval
+  convexity of each atom on a box.
+- Property: enclosure at sampled points, in exact arithmetic where the atom is rational.
+
+### M17.3 Reverse mode
+
+- The tape in `ST`, forward and reverse sweeps, `OutOfDomain` as a value; allocation-free
+  re-evaluation, with a benchmark and baseline row.
+
+### M17.4 Sparse Jacobians and Hessians
+
+- Patterns from the graph; colorings [Gebremedhin05]; compressed Jacobians; forward-over-reverse
+  Hessians of the Lagrangian with star coloring.
+- *(may split)* Jacobians first; Hessians second.
+
+### M17.5 Nonlinear models
+
+- `NExpr` with its `Num`, `Fractional` and `Floating` instances; `nlVariable`, `intVariable`,
+  constraints, `fromDCP`, `NModel`, and compilation to `NonlinearProblem` and `Nonlinear` (§22.3,
+  §22.12).
+- A test that `linear`'s own operators work on `V3 (NExpr m Identity)`.
+
+### M17.6 The `.nl` reader
+
+- `Nesterov.IO.Nl`: the text and binary forms of [Gay05], into `Nesterov.Expr`; round trips through
+  a writer. Hock–Schittkowski and the CUTE subset of [VanderbeiAMPL] in `bench/PINS`, with the subset
+  fixed.
+
+---
+
+## M18 — local NLP
+
+Exit: on Hock–Schittkowski and the CUTE subset, a failure rate no worse than Ipopt's plus five
+points (§16).
+
+### M18.1 The NLP KKT system
+
+- Assembly of the primal-dual matrix of §22.7 with a fixed pattern; factorization in inertia mode
+  (M1.6); the inertia correction of [Ipopt] on `δ_w` and `δ_c`.
+
+### M18.2 Interior-point core
+
+- Slacks, the barrier problem, the primal-dual step, fraction to the boundary, the monotone barrier
+  update, the in-solver termination; the problems of §22.13 that are convex reach the convex core's
+  objective.
+
+### M18.3 Filter line search
+
+- The filter, the switching condition, second-order corrections [FletcherLeyffer02].
+
+### M18.4 Restoration
+
+- The ℓ₁ restoration problem as a nested solve; `LocallyInfeasible`; corpus cases of infeasible
+  NLPs.
+
+### M18.5 Robustness
+
+- Gradient-based scaling with power-of-two factors; the analysis of §22.6; the set-backs and the
+  fallback chain; L-BFGS in place of the Hessian.
+
+### M18.6 Adaptive barrier
+
+- The update of [NWW09] as an option; benchmark against the monotone one and record the default.
+
+### M18.7 SQP
+
+- The active-set SQP with damped BFGS and QP subproblems through M8.5; warm starts; sessions for
+  sequences of NLPs.
+
+### M18.8 Selection
+
+- `planNonlinear` with the rules of §22.11, including the DCP rule (D25); `solveNonlinear`,
+  `minimizeLocal`, `solveNL`; the golden table of plans.
+
+### M18.9 Multistart
+
+- Seeded scrambled Sobol starts [JoeKuo08] (the generator from M20.1, moved earlier if M20 has not
+  started) and clustering [RinnooyKanTimmer87].
+
+### M18.10 Campaign
+
+- Hock–Schittkowski and the CUTE subset against Ipopt, with every point through the KKT verifier.
+  **Answer D-deferred-12 and D-deferred-13** if their triggers fire.
+
+---
+
+## M19 — sequential convex methods and structure
+
+Exit: [ShenDCCP]'s examples reach the published values; the network simplex beats the dual simplex
+on the min-cost-flow set (§16).
+
+### M19.1 The DC interface
+
+- `Nesterov.DCP.DC`: `minimizeDC`, `(<=~)`, with should-not-compile fixtures for a concave part
+  where a convex one is required (§13.13).
+
+### M19.2 The convex–concave procedure
+
+- Linearization as parameters of a compiled model (M9.12); the penalty variant with a growing weight
+  [Lipp16]; `LocallyOptimal Critical`.
+
+### M19.3 Several objectives
+
+- `paretoWeighted` and `paretoEpsilon` over parametrized models; the dominance filter; a test that
+  both agree on the supported points of convex problems.
+
+### M19.4 Network simplex
+
+- Recognition of node–arc incidence structure (§10.8); spanning-tree bases with strongly feasible
+  pivots [AhujaMagnantiOrlin]; certificates; rule 3 of §11.3 and the capability row (§11.2).
+
+### M19.5 Campaign
+
+- Generated min-cost-flow, transportation and assignment instances against the dual simplex and
+  HiGHS.
+
+---
+
+## M20 — black box
+
+Exit: on BBOB, CMA-ES and BOBYQA no worse than pycma and PRIMA; Bayesian optimization no worse than
+BoTorch's default at small budgets (§16, §22.13).
+
+### M20.1 The package and ask/tell
+
+- `nesterov-blackbox`: `BlackBox`, `Observation`, `setup`/`ask`/`tell`/`best`, the pure driver and
+  the `IO` driver with `async`, resumption by replay, `BlackBoxOutcome` (§22.10).
+- The seeded `splitmix` generator in settings (D21); scrambled Sobol sequences [JoeKuo08].
+
+### M20.2 Test functions and the reference harness
+
+- The BBOB functions ported from [COCO] (header and notices row), with classic small functions;
+  pycma, PRIMA and BoTorch in `bench/reference/`.
+
+### M20.3 Nelder–Mead
+
+- With adaptive parameters [GaoHan12] and restarts.
+
+### M20.4 BOBYQA
+
+### M20.5 COBYLA
+
+### M20.6 CMA-ES
+
+- With IPOP and BIPOP restarts [Hansen16].
+
+### M20.7 Differential evolution
+
+### M20.8 Gaussian processes
+
+- Kernels, input and output transforms, the posterior through M1.9's Cholesky with growing jitter,
+  the marginal likelihood and its gradient, the priors of [Hvarfner24], fitting by M7.10.
+- Tests against a dense closed form and finite differences.
+
+### M20.9 The Bayesian optimization loop
+
+- Log expected improvement, upper confidence bound and probability of improvement with hand-written
+  gradients; acquisition optimization from raw Sobol candidates; the initial design; the fallbacks
+  of §22.10.
+
+### M20.10 Noise, batches and constraints
+
+- Noise models; log noisy expected improvement; Monte Carlo batch acquisition over fixed base
+  samples; constraint GPs and failed evaluations.
+
+### M20.11 Mixed inputs and trust regions
+
+- Integer and categorical inputs; TuRBO [TuRBO].
+
+### M20.12 Selection and campaign
+
+- `planBB` (§22.10); BBOB in dimensions 2 to 20 against the references over many seeds in the
+  nightly job.
+
+---
+
+## M21 — release 0.3
+
+Exit: §22.13's local and black-box sets reported against every reference (§16).
+
+### M21.1 The campaign
+
+- M16.7, M18.10, M19.5 and M20.12 rerun together on stated hardware; the report under
+  `bench/results/`.
+
+### M21.2 Hardening
+
+- One PR per failure class, each adding corpus cases, as M12.2.
+
+### M21.3 Documentation and release
+
+- Tutorials for nonlinear models, least squares, the convex–concave procedure and black-box
+  optimization; the citation page extended to §22's sources; changelog, Hackage candidates, then the
+  release.
+
+---
+
+## M22 — global optimization
+
+Exit: on the GLOBALLib and nonconvex QPLIB continuous subsets, a solved count no worse than half of
+SCIP's, and no reported optimum below a known one (§16).
+
+### M22.1 Bound tightening
+
+- Feasibility-based tightening by forward and backward interval propagation (M17.2) at every node;
+  optimization-based tightening at the root with a work limit; tightening by reduced cost.
+
+### M22.2 Relaxations
+
+- Convexity of subexpressions on a box; exact canonicalization of convex parts (§12.6); McCormick
+  envelopes, secants and tangents; outward rounding of every coefficient (§22.9).
+- Property: each relaxation is below the objective at sampled feasible points (§22.13).
+
+### M22.3 αBB
+
+- Interval Hessians and the αBB underestimator [alphaBB] for the remaining terms.
+
+### M22.4 Spatial branching
+
+- `Nesterov.Global.Search` over §21's search: branching variable and point, pseudo-costs, safe
+  bounds, incumbents by M18 at selected nodes; `solveGlobal`, `solveGlobalM`.
+- Tests: the brute-force property for nonconvex box QPs (§22.13); node counts as goldens.
+
+### M22.5 Shor and moment bounds
+
+- The Shor relaxation for QCQP and the moment relaxation for polynomials, through the semidefinite
+  interior-point method; the rigorous correction of [Jansson08].
+
+### M22.6 Campaign
+
+- GLOBALLib and the nonconvex continuous part of QPLIB, read as `.nl` and fixed in `bench/PINS`,
+  against SCIP and Couenne, with every reference incumbent verified.
+
+---
+
+## M23 — MINLP
+
+Exit: on the MINLPLib subset, a solved count no worse than half of SCIP's (§16).
+
+### M23.1 Integers in the spatial search
+
+- §21's integer presolve, cuts on linear rows and heuristics, with M18 polishing incumbents.
+
+### M23.2 Convex MINLP
+
+- Outer approximation with gradient cuts for convex nonlinear constraints, proved convex by the DCP
+  check or by interval analysis (§22.9).
+
+### M23.3 Integer nonlinear models
+
+- `intVariable` in `NModel`, `solveGlobalM` with integers.
+
+### M23.4 Campaign
+
+- The MINLPLib subset, fixed in `bench/PINS`, against SCIP and Couenne.
+
+---
+
+## M24 — release 0.4
+
+Exit: §22.13's global sets reported against every reference (§16).
+
+### M24.1 The global campaign
+
+### M24.2 Hardening
+
+- As M12.2.
+
+### M24.3 Documentation and release
+
+- A tutorial for global optimization; changelog, Hackage candidates, then the release.

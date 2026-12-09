@@ -1,10 +1,13 @@
 # Nesterov — Design
 
-A convex optimization library in Haskell: a suite of solvers (interior-point, operator-splitting and
-other first-order methods, line-search methods for smooth problems, and specialized solvers), one
-front end that chooses among them, and a disciplined-convex-programming (DCP) modelling language
-whose rules are checked by GHC's type checker. The goals, in order, are **robustness** and
-**speed**.
+An optimization library in Haskell with a convex core. The core is a suite of solvers
+(interior-point, operator-splitting and other first-order methods, line-search methods for smooth
+problems, and specialized solvers), one front end that chooses among them, and a
+disciplined-convex-programming (DCP) modelling language whose rules are checked by GHC's type
+checker. Around the core are mixed-integer programming (§21) and nonconvex optimization (§22):
+local nonlinear programming, global optimization by spatial branch and bound, and black-box methods,
+Bayesian optimization among them. The goals, in order, are **robustness** and **speed**, and no
+result claims more than its method can prove (D19).
 
 This document is the architecture: what to build, in what order, with which boundaries, and how each
 piece is tested. There is no code yet. When code exists and the two disagree, this document is the
@@ -22,25 +25,27 @@ project is not affiliated with him.
 
 | Part | Substance | § |
 | :--- | :--- | :--- |
-| Shape | The central decisions, the six packages, the pipeline | §1, §2 |
+| Shape | The central decisions, the seven packages, the pipeline | §1, §2 |
 | Prior art | Clarabel, OSQP, SCS, HiGHS, CVXPY, what MOSEK does for robustness, and Primal | §3 |
 | `nesterov-linalg` | Sparse and dense kernels: ordering, LDLᵀ, refinement, Krylov methods | §4 |
 | Problem forms | The conic form, the oracle form, cones, outcomes and certificates | §5 |
 | Robustness layer | Analysis, presolve, scaling, the dualizer, one verifier, fallback | §6 |
 | Solvers | Interior-point (§7), first-order and splitting (§8), smooth and line-search (§9), specialized (§10) | §7–§10 |
 | Front end | Classification, automatic solver selection, sessions | §11 |
-| `nesterov-dcp` | The typed DCP modelling language over `linear`'s vector spaces | §12 |
+| `nesterov-model` | The typed DCP modelling language over `linear`'s vector spaces; nonlinear models (§22.12) | §12 |
 | Type discipline | Where compile-time guarantees replace runtime checks, collected | §13 |
 | Plans | Testing, benchmarks, milestones, risks, decisions, future work | §14–§19 |
 | Sources | Algorithms, software, data, and attribution | §20 |
 | Mixed-integer programming | Integer, semi-continuous and SOS variables, disjunctions; branch and cut; outer approximation | §21 |
+| Nonconvex optimization | Graded outcomes; derivatives from expression graphs; local NLP, trust regions and nonlinear least squares; the convex–concave procedure and multi-objective scalarization; spatial branch and bound and MINLP; black-box methods and Bayesian optimization (`nesterov-blackbox`) | §22 |
 
 ### 0.2 What this does not cover
 
-Nonconvex optimization (including nonconvex MIQP), GPU execution, multi-threaded factorization,
-arbitrary-precision arithmetic, automatic differentiation of user functions, and bindings from other
-languages. Each is in §19 with what the design must not foreclose. Problems are finite-dimensional
-and deterministic, with `Double` data.
+Stochastic gradient methods for training models, GPU execution, multi-threaded factorization,
+arbitrary-precision arithmetic, automatic differentiation of Haskell functions (derivatives come from
+expression graphs, §22.4, or from the user), and bindings from other languages. Each is in §19 with
+what the design must not foreclose. Problems are finite-dimensional, with `Double` data. Every
+problem is deterministic except a black-box objective, which may be noisy (§22.10).
 
 ### 0.3 Vocabulary and notation
 
@@ -110,10 +115,17 @@ deferred decision with a measured trigger (D-deferred-1).
 indices of an expression, and the composition rule is a closed type family (§12). A program that is
 not DCP does not compile. A runtime-checked variant covers models whose structure depends on data.
 
+**Claims are graded (D19).** A convex solve returns a verified optimum or a verified certificate
+(§5.4). Once convexity is given up, a verified point proves only local optimality. A global claim
+then needs a bound from a search tree, and a black-box method proves nothing beyond the values it
+observed. Each grade has its own outcome type (§22.5), so a local or heuristic answer cannot be
+read as `Solved`. A nonlinear problem that passes the DCP check is sent to the convex core, which
+can make the stronger claim (D25).
+
 ### 1.2 The pipeline
 
 ```
- nesterov-dcp model ─┐
+ nesterov-model ─────┐
  MPS/QPS/CBF/SDPA ───┼─> Problem (original space)
  raw data ───────────┘        │
                               ▼
@@ -132,13 +144,19 @@ not DCP does not compile. A runtime-checked variant covers models whose structur
               verify ─> outcome, or the next fallback  §6.6, §6.7
 ```
 
+Nonlinear problems (§22.3) take the same path with their own transformations: a model that passes
+the DCP check is canonicalized into (P) above; any other goes to a local or global nonlinear solver
+behind the same analysis, scaling and verifier (§22.6). Black-box problems have no data to transform.
+Their methods are driven by ask and tell (§22.10).
+
 ### 1.3 Packages, and the dependency rule
 
 ```
 nesterov-prelude
       │
-nesterov-linalg ──> nesterov ──┬──> nesterov-dcp
+nesterov-linalg ──> nesterov ──┬──> nesterov-model
                                ├──> nesterov-io
+                               ├──> nesterov-blackbox
                                └──> nesterov-bench (uses all)
 ```
 
@@ -164,6 +182,10 @@ Because iteration is `step`, three things come for free: a fallback can stop one
 another from its point (§6.7); a session can update data and continue (§11.4); and a test can assert
 on every intermediate state.
 
+A black-box method cannot call its objective from `ST`, so it is a state machine of a second shape,
+`ask` and `tell` (§22.10, D22). The evaluation happens between the two, in whatever the caller
+chooses. The drivers keep the same division of labour.
+
 ---
 
 ## 2. Repository and infrastructure
@@ -172,22 +194,31 @@ Taken from canopy (`../canopy/DESIGN.md` §2 and `../canopy/CLAUDE.md`), with de
 
 ### 2.1 Packages
 
-A root `cabal.project` lists six packages, each in a directory of its own name:
+A root `cabal.project` lists seven packages, each in a directory of its own name:
 
 | Package | Holds | Depends on (beyond prelude) |
 | :--- | :--- | :--- |
 | `nesterov-prelude` | `Nesterov.Prelude`: relude through mixins (§2.3) | `relude` |
 | `nesterov-linalg` | `Nesterov.LinAlg.*`: vectors, CSC matrices, ordering, LDLᵀ, dense factorizations, Krylov methods (§4) | `vector`, `primitive` |
-| `nesterov` | `Nesterov.*`: problem forms, cones, the robustness layer, every solver, the front end, branch and cut (§5–§11, §21) | `nesterov-linalg`, `vector`, `optics-core` |
-| `nesterov-dcp` | `Nesterov.DCP.*`: the modelling language (§12) | `nesterov`, `linear` |
-| `nesterov-io` | `Nesterov.IO.*`: MPS, QPS, CBF and SDPA readers and writers, with integrality (§21.8) | `nesterov`, `bytestring` |
+| `nesterov` | `Nesterov.*`: problem forms, cones, the robustness layer, every solver, the front end, branch and cut (§5–§11, §21), the expression graph and its derivatives, the nonlinear and global solvers (§22) | `nesterov-linalg`, `vector`, `optics-core`, `splitmix` |
+| `nesterov-model` | `Nesterov.DCP.*`: the modelling language (§12); `Nesterov.Model.Nonlinear.*`: nonlinear models (§22.12) | `nesterov`, `linear` |
+| `nesterov-io` | `Nesterov.IO.*`: MPS, QPS, CBF and SDPA readers and writers, with integrality (§21.8); the AMPL `.nl` reader (§22.13) | `nesterov`, `bytestring` |
+| `nesterov-blackbox` | `Nesterov.BlackBox.*`: ask/tell methods, derivative-free methods, CMA-ES, differential evolution, Bayesian optimization (§22.10) | `nesterov`, `async` |
 | `nesterov-bench` | The benchmark harness and its executables (§15). Not published. | all of the above, `aeson` |
 
 **Why split there.** The trigger is dependency divergence, as in canopy (its §2.1). `linear` brings
 `lens` and its tree, which a user of the solvers should not pay for. The kernels have a second
 plausible consumer and no dependency on the problem forms. Readers are needed by benchmarks and by
 few users. The solvers are *not* split from each other: they share one dependency set and one
-problem type, and the front end needs all of them.
+problem type, and the front end needs all of them. The nonlinear and global solvers stay in
+`nesterov` for the same reason: they use its KKT machinery, its verifier and the search of §21.
+The black-box methods are split off (D23). They need `async` for concurrent evaluation, the front
+end never selects them, because only the user can supply an evaluator, and few users of the convex
+solvers want them.
+
+**The modelling package was renamed** from `nesterov-dcp` to `nesterov-model` on 2026-12-09
+(D20), when it gained nonlinear models. Its typed convex modules keep the `Nesterov.DCP.**` names,
+so §12 and its citations are unchanged.
 
 ### 2.2 Toolchain
 
@@ -256,12 +287,18 @@ By module name, across packages:
    report an unverified result, because it cannot construct an `Outcome` (§13.2).
 3. **Solvers do not see each other.** `Nesterov.Solver.X.**` is imported only by itself,
    `Nesterov.Frontend.**`, `Nesterov.Mixed.**` (branch and cut drives node solvers, §21.5),
+   `Nesterov.Global.**` (spatial branch and bound drives node solvers, §22.9),
+   `Nesterov.Sequential.**` (the convex–concave procedure drives a convex solver, §22.8),
+   `Nesterov.BlackBox.**` (Bayesian optimization fits and searches with L-BFGS-B, §22.10),
    `Test.**` and `Bench.**`. Shared machinery lives in `Nesterov.Cone.**`,
-   `Nesterov.KKT.**` and `Nesterov.Solver.Common.**`.
+   `Nesterov.KKT.**` and `Nesterov.Solver.Common.**`. The local nonlinear solvers are
+   `Nesterov.Solver.NLP.**`, so rules 2 and 3 apply to them unchanged.
 4. **`Nesterov.Verify` imports no solver, presolve or scaling module.** It is independent of what it
    checks.
-5. **`Nesterov.DCP.Internal.**` is private to `Nesterov.DCP.**`.** It holds the untyped term and the
-   unchecked constructors, which are the modelling language's trusted kernel (§12.2).
+5. **`Nesterov.DCP.Internal.**` is private to `Nesterov.DCP.**`.** It holds the unchecked
+   constructors of the typed expressions, which are the modelling language's trusted kernel
+   (§12.2). The untyped term they wrap is `Nesterov.Expr` in `nesterov`, because the derivative
+   code and the global solver need it too (§22.4).
 6. **Unchecked indexing only in `Internal` kernels.** `unsafeIndex`, `unsafeRead`, `unsafeWrite`
    and their relatives are an hlint `functions:` restriction with `within` set to
    `Nesterov.LinAlg.Internal.**` and `Nesterov.Cone.Internal.**`.
@@ -291,7 +328,7 @@ By module name, across packages:
 
 1. `cabal build all --enable-tests --enable-benchmarks --ghc-options=-Werror`
 2. `cabal test` for every suite, then again with `-f checked`
-3. doctests for `nesterov-linalg`, `nesterov` and `nesterov-dcp`
+3. doctests for `nesterov-linalg`, `nesterov`, `nesterov-model` and `nesterov-blackbox`
 4. The should-not-compile fixtures of the modelling language (`scripts/check-dcp-rejects.sh`, §14.5)
 5. `hlint`, `lint/check-layering.sh`, `scripts/check-common-stanzas.sh`
 6. `ormolu --mode check $(git ls-files '*.hs')`
@@ -603,6 +640,13 @@ QDLDL's up-looking algorithm (§20.3), over the elimination tree, with:
   refactorization with new values writes into the same arrays and allocates nothing.
 - **Partial refactorization.** When only some columns change (the `G` block between interior-point
   iterations, `ρ` in ADMM), only their descendants in the elimination tree are recomputed.
+- **Inertia mode** (D24). For nonconvex problems (§22.7) the `H` block may be indefinite, and the
+  solver needs the inertia, not a factorization at any cost. In this mode a pivot of the wrong sign
+  or below the threshold is not replaced: the factorization stops and reports it. When every pivot
+  has its expected sign, Sylvester's law of inertia makes the inertia exactly `(n, m, 0)`, which is
+  the test of [Ipopt]'s inertia correction. Without pivoting, a matrix whose inertia is right can
+  still yield a small pivot under the chosen ordering. The caller then regularizes more than needed,
+  which costs iterations, not correctness. A sparse factorization with pivoting is D-deferred-12.
 
 Triangular solves, and **iterative refinement** against the unregularized matrix with a stalling
 test: refinement stops when the residual norm stops falling by a set factor, not only at an
@@ -677,6 +721,10 @@ data Composite = Composite { smooth :: Smooth, simple :: Simple }
 `minimize f(x) + g(x)`, with `f` smooth and convex and `g` a `Simple` term: nothing, a box, or a
 function with a known proximal operator (§9.4). The oracle writes into the caller's buffer, so that
 a line search evaluating it twenty times allocates nothing.
+
+`Smooth` is the unconstrained case of `Nonlinear` (§22.3), which adds constraint functions, the
+sparsity of their Jacobian and of the Hessian of the Lagrangian, and declares which derivatives
+exist. The methods of §9 accept a nonconvex `f`: their claims are then local (§22.5).
 
 ### 5.3 Cones
 
@@ -997,6 +1045,8 @@ reason (`StepTooSmall`, `NotADescentDirection`, `MaxEvaluations`), which is a se
 | Newton with a modified Cholesky factorization | explicit Hessians, small or sparse | [NW ch. 3], [BV ch. 9] |
 | Newton–CG (truncated) | Hessian–vector products only | [NW ch. 7] |
 | Newton with equality constraints, infeasible start | `Ax = b` | [BV ch. 10] |
+| Trust region: Steihaug–CG, and Moré–Sorensen when dense | nonconvex `f`; the default with a Hessian when `f` is not known convex (§22.7) | [Steihaug83, MoreSorensen83, ConnGouldToint] |
+| Trust region with bounds | nonconvex `f` with a box | [ConnGouldToint] |
 
 ### 9.3 Termination
 
@@ -1027,10 +1077,16 @@ recognizing the structure (§11.1); none is needed for correctness.
 | 10.5 | Dual revised simplex | LP needing a basic solution or a warm start from a basis | [HiGHS, Maros]: sparse LU with updates, dual steepest edge, bound flipping |
 | 10.6 | Crossover | An interior LP solution to a basic one | [AY96] |
 | 10.7 | Scalar and projection problems | One-dimensional minimization; projection onto a simplex or ball | Brent's method; sorting-based projections |
+| 10.8 | Network simplex | LP whose constraint matrix is a node–arc incidence matrix (min-cost flow, transportation, assignment) | Spanning-tree bases with strongly feasible pivots [AhujaMagnantiOrlin] |
 
 The simplex (10.5) is the largest item in the library after the interior-point method and is
 scheduled late (§16). It is in scope because basic solutions, exact warm starts and the
 reoptimization that mixed-integer programming needs (§21) all depend on it.
+
+The network simplex (10.8) was added on 2026-12-09 (D26). Network structure is common in models
+that users write, and on it a basis is a spanning tree, so a pivot costs a tree update, not an LU
+update. Recognition is exact: every column has at most two nonzeros, `+1` and `−1`, after rows are
+negated. Its basic solutions are integral when `b` is, which §21 uses.
 
 ---
 
@@ -1043,7 +1099,7 @@ From the analysis (§6.1) and the cones:
 - the **class**: LP, QP, SOCP, SDP, exponential/power, mixed, in the lattice of §11.2;
 - **structure**: no constraints; equalities only; bounds only; strictly convex `P`; least-squares
   form (recognized from `P = AᵀA` when the problem comes from the modelling language, which knows
-  it built a sum of squares, §12.6);
+  it built a sum of squares, §12.6); network structure (§10.8);
 - **size**: `n`, `m`, nonzeros, and from the symbolic analysis the predicted `nnz(L)` and flops;
 - the **request**: accuracy preset, whether duals, certificates or a basic solution are required,
   a warm start if given, a time limit, a memory budget.
@@ -1060,6 +1116,7 @@ Each solver declares what it can do, as data, in the manner of CVXPY's solver ta
 | PDHG (§8.3) | ● | ○ | — | — | — | ● | ● | — | ● |
 | Dual simplex (§10.5) | ● | — | — | — | — | ● | ● (basis) | ● | — |
 | Active set (§10.1) | ● | ● | — | — | — | ● | ● | ● | — |
+| Network simplex (§10.8) | network only | — | — | — | — | ● | ● (tree) | ● | — |
 
 A test asserts that each solver solves a small instance of every class it claims (§14.4).
 
@@ -1074,7 +1131,7 @@ then choose its node solver (§21.6). Rules, first match first:
 | :--- | :--- | :--- | :--- |
 | 1 | The user named a solver | that solver, no fallback unless asked | The user knows something the classifier does not |
 | 2 | Unconstrained or equality-only QP | linear solve (10.2) | It is one factorization |
-| 3 | Least-squares or lasso structure | 10.3 or 10.4 | |
+| 3 | Least-squares or lasso structure; network LP | 10.3, 10.4 or 10.8 | |
 | 4 | LP with a basis to warm-start from, or a basic solution required | dual simplex; or IPM then crossover if cold | §3.4 |
 | 5 | Small dense QP (`n` below a threshold) with a warm start | active set (10.1) | Sequences such as MPC |
 | 6 | A session whose matrices are unchanged since the last solve, accuracy `Medium` or `Low` | ADMM, or splitting for cones | Factorization reuse and warm starts (§3.2) |
@@ -1107,12 +1164,13 @@ resolve     :: Session s -> ST s Outcome
 ```
 
 `Settings` is a record with a default value and optics labels; its fields are the accuracy preset,
-limits, the memory budget, an optional solver choice, and per-solver settings records whose defaults
-are each documented with their source.
+limits, the memory budget, an optional solver choice, a random seed (D21), and per-solver settings
+records whose defaults are each documented with their source. The entry points for nonlinear,
+global and black-box problems are in §22.11 and §22.10.
 
 ---
 
-## 12. `nesterov-dcp` — the modelling language
+## 12. `nesterov-model` — the modelling language
 
 ### 12.1 What is checked, and when
 
@@ -1152,7 +1210,8 @@ newtype Data   (f :: Type -> Type) (g :: Sign)                                 -
 `Nesterov.DCP` are the only way to make one; the unchecked constructor lives in
 `Nesterov.DCP.Internal` (§2.6 rule 5). The alternative, a GADT with one constructor per atom, was
 set aside: the canonicalizer and the dynamic interface want one untyped term, and the indices would
-have to be erased to share subterms. The cost of the choice is that the atom signatures are trusted.
+have to be erased to share subterms. Nonlinear models (§22.12) are a third user of the same term,
+which is why it lives in `nesterov` as `Nesterov.Expr` (§22.4). The cost of the choice is that the atom signatures are trusted.
 §14.5 removes most of that trust by checking every signature against an independent value-level
 implementation of the same rules.
 
@@ -1341,6 +1400,9 @@ value-level rules are the second implementation that §14.5 compares the type fa
 | 13.9 | Results exist only when solved | `Outcome` and `ModelOutcome` are sums carrying their evidence (§5.4) |
 | 13.10 | Unchecked indexing is confined | hlint `functions:` restriction (§2.6 rule 6); the `checked` flag (§2.7) |
 | 13.11 | A continuous model cannot acquire integer variables, and a mixed-integer outcome has no duals to read | `intVar` and its relatives exist only in `MixedModel`; constraints there return no `Dual` (§21.7) |
+| 13.12 | A local or heuristic answer cannot be read as a global one | One outcome type per grade of claim, with no conversion between them (§22.5, D19) |
+| 13.13 | A difference-of-convex model splits into its convex and concave parts as declared | The typed DC interface carries both curvatures as indices (§22.8) |
+| 13.14 | A black-box method cannot evaluate its objective itself, so its determinism does not depend on the evaluator | `ask` and `tell` are in `ST`; evaluation is outside (§22.10, D22) |
 
 ---
 
@@ -1390,7 +1452,7 @@ demand.
 
 ### 14.5 The modelling language
 
-- **Should not compile:** `nesterov-dcp/test/rejects/*.hs`, each with the expected error text in
+- **Should not compile:** `nesterov-model/test/rejects/*.hs`, each with the expected error text in
   its first line; `scripts/check-dcp-rejects.sh` compiles each and compares (§2.8 step 4).
 - **Two implementations of the rules:** for every atom and every combination of argument indices,
   the type family's answer (demoted through singletons) equals `Dynamic.check`'s. This is
@@ -1481,7 +1543,7 @@ result layout of [CVXPYBench] is part of M12, so that results can be contributed
 
 | | Delivers | Exit condition |
 | :--- | :--- | :--- |
-| **M0** infrastructure | Six package skeletons, prelude, common stanzas and check, layering lint with fixtures, ormolu, Haddock floor, allocation gate, notices check, CI, Renovate, bibliography verified | CI green on an empty-but-wired tree |
+| **M0** infrastructure | Seven package skeletons, prelude, common stanzas and check, layering lint with fixtures, ormolu, Haddock floor, allocation gate, notices check, CI, Renovate, bibliography verified | CI green on an empty-but-wired tree |
 | **M1** kernels | `nesterov-linalg`: vectors, CSC, AMD, symbolic analysis, LDLᵀ with regularization and refinement, dense factorizations, Krylov methods | §14.1 passes; LDLᵀ within 2× of QDLDL on the benchmark matrices |
 | **M2** problems | Conic and oracle forms, cones (`Zero`, `NonNeg`, `Box`), outcomes, the verifier, analysis, scaling, the transformation stack, QPS and MPS readers, the benchmark harness | Every Maros–Mészáros and Netlib problem loads; the verifier accepts reference solutions and rejects perturbed ones |
 | **M3** interior point, LP and QP | The homogeneous embedding, predictor–corrector, the KKT solve, termination, certificates, `solve` | At least 130 of 138 Maros–Mészáros problems `Solved Full`; every Netlib infeasible problem returns a verified certificate |
@@ -1490,17 +1552,28 @@ result layout of [CVXPYBench] is part of M12, so that results can be contributed
 | **M6** first-order | ADMM for QP with polishing; conic splitting with Anderson acceleration; PDHG | The [OSQPBench] classes at `Low` and `Medium` with failure rate no worse than OSQP's |
 | **M7** smooth | Line searches, gradient and Newton methods, L-BFGS and L-BFGS-B, proximal methods | Known-answer suite; a standard unconstrained test set to gradient tolerance |
 | **M8** specialized | Active set, linear solve, least squares, structured regression, scalar problems | Each beats the general solver on its structure in the benchmarks |
-| **M9** modelling language | `nesterov-dcp`: indices and families, atoms, `linear` operators, models, canonicalization, parameters, the dynamic interface | §14.5 passes; the [CVXPYBench] continuous problems match CVXPY's objective values |
+| **M9** modelling language | `nesterov-model`: indices and families, atoms, `linear` operators, models, canonicalization, parameters, the dynamic interface | §14.5 passes; the [CVXPYBench] continuous problems match CVXPY's objective values |
 | **M10** front end | Classification, capabilities, `plan`, fallbacks, sessions, tuned thresholds, `explain` | Automatic selection is within 10% of the best single solver's shifted geometric mean on every set |
 | **M11** simplex | Sparse LU with updates, dual revised simplex, crossover | Netlib feasible set solved to a basic solution; crossover from IPM on all of it |
 | **M12** release | The full benchmark campaign against the reference solvers, hardening from it, documentation, Hackage 0.1 | §15.1's release targets met or the gap explained in this document |
 | **M13** MILP and MIQP | `MixedProblem`, the incumbent verifier and safe bounds, integer presolve, branch and cut over the dual simplex and active set, heuristics, SOS and semi-continuous branching, MPS integrality | The MILP and MIQP corpus at its known optima; the MIPLIB subset with a solved count no worse than half of HiGHS's |
-| **M14** mixed-integer conic | Outer approximation with `K*` cuts, branch and bound over the IPM, disjunctions and their reformulations, CBF integrality, `MixedModel` in `nesterov-dcp` | The CBLIB mixed-integer subset with a solved count no worse than Pajarito's; the [CVXPYBench] MIP problems match |
+| **M14** mixed-integer conic | Outer approximation with `K*` cuts, branch and bound over the IPM, disjunctions and their reformulations, CBF integrality, `MixedModel` in `nesterov-model` | The CBLIB mixed-integer subset with a solved count no worse than Pajarito's; the [CVXPYBench] MIP problems match |
 | **M15** release 0.2 | The mixed-integer campaign, hardening, documentation | §21.9's sets reported against every reference |
+| **M16** trust region and least squares | `LocalOutcome` and the KKT verifier, trust-region methods, nonlinear least squares with robust losses | Every Moré–Garbow–Hillstrom problem to gradient tolerance from its standard start; every NIST StRD nonlinear regression problem from both starts with at least as many correct digits as MINPACK |
+| **M17** expressions and derivatives | `Nesterov.Expr` with nonlinear atoms, interval evaluation, reverse-mode gradients, sparse Jacobians and Hessians by coloring, nonlinear models, the `.nl` reader | Derivatives equal exact rational evaluation on random graphs; the cost ratios of [Griewank08] met by benchmark |
+| **M18** local NLP | The interior-point NLP method with filter, inertia correction and restoration; SQP; multistart; selection | On Hock–Schittkowski and the CUTE subset, a failure rate no worse than Ipopt's plus five points |
+| **M19** sequential convex and structure | The convex–concave procedure, multi-objective scalarization, the network simplex | [ShenDCCP]'s examples reach the published values; the network simplex beats the dual simplex on the min-cost-flow set |
+| **M20** black box | `nesterov-blackbox`: ask/tell, Nelder–Mead, BOBYQA, COBYLA, CMA-ES, differential evolution, Bayesian optimization | On BBOB, CMA-ES and BOBYQA no worse than their references; Bayesian optimization no worse than BoTorch's default at small budgets (§22.13) |
+| **M21** release 0.3 | The nonlinear and black-box campaign, hardening, documentation | §22.13's local and black-box sets reported against every reference |
+| **M22** global optimization | Bound tightening, McCormick and αBB relaxations with outward rounding, spatial branching in the §21 search, Shor and moment bounds | On the GLOBALLib and nonconvex QPLIB continuous subsets, a solved count no worse than half of SCIP's, and no reported optimum below a known one |
+| **M23** MINLP | Integers in spatial branch and bound, convex MINLP by outer approximation, nonlinear `MixedModel` | On the MINLPLib subset, a solved count no worse than half of SCIP's |
+| **M24** release 0.4 | The global campaign, hardening, documentation | §22.13's global sets reported against every reference |
 
 M1 is the only strict prefix. After M2, the tracks M3→M4→M5, M6, M7→M8 and M9 are largely
 independent; PLAN.md gives the edges. M13 needs M11 (the dual simplex) and M12; M14 needs M13, M5
-and M9.
+and M9. M16 needs M7 and M1.9; M17 needs M9; M18 needs M16 and M17; M19 needs M9.12, M10 and M11;
+M20 needs M7.10 and M1.9. They are scheduled after M15 (D18), but none of them needs §21. M22 needs
+M13, M5, M17 and M18; M23 needs M22 and M14.
 
 ---
 
@@ -1550,6 +1623,33 @@ verified and polished, pruning only on safe bounds, and cuts never trusted for f
 the brute-force tests of §21.9; exit conditions relative to HiGHS and Pajarito, not to the
 commercial solvers.
 
+### 17.8 Nonconvex optimization is three projects
+
+Local NLP, global optimization and black-box methods each fill whole libraries (Ipopt, SCIP or
+BARON, BoTorch). *Mitigation:* scheduled after release 0.2 (D18), in milestones that stand alone,
+each with a release point; graded outcomes (D19), so an unfinished solver cannot claim more than it
+proved; exit conditions relative to open-source references.
+
+### 17.9 Inertia without pivoting
+
+The NLP interior-point method relies on the inertia mode of §4.3, which can over-regularize a
+matrix whose inertia is right (D24). This costs iterations. *Mitigation:* the regularization
+counters are set-backs, reported per problem; the CUTE campaign of M18 measures how often it
+happens; D-deferred-12 has a numeric trigger.
+
+### 17.10 Global bounds computed in floating point
+
+A relaxation whose coefficients were rounded the wrong way can cut off the global optimum, and
+nothing visible fails. *Mitigation:* relaxation coefficients and interval bounds are rounded outward
+(§22.9); node bounds are safe in the sense of D17; the exhaustive tests of §22.13; known optima
+checked in every campaign.
+
+### 17.11 Black-box methods are judged statistically
+
+A Bayesian optimizer's quality is a distribution over seeds, which a CI gate cannot test cheaply.
+*Mitigation:* CI checks determinism and exact goldens for fixed seeds, and the nightly job
+measures quality over many seeds against the references (§22.13).
+
 ---
 
 ## 18. Decisions
@@ -1572,9 +1672,18 @@ commercial solvers.
 | D12 | BSD-3-Clause for the project; code ported from an upstream keeps the upstream's licence per file, listed in `THIRD-PARTY-NOTICES.md` and checked in CI | §20.3 |
 | D13 | Solvers are deterministic: no parallelism and fixed summation order, so iteration counts are goldens | §4.6, §14.3 |
 | D14 | Tolerances are presets with a reduced tier, not independent knobs | §6.6 |
-| D15 | The six packages, split on dependency divergence | §2.1 |
+| D15 | The packages, split on dependency divergence | §2.1 |
 | D16 | Mixed-integer programming is in scope (2026-12-03): MILP, convex MIQP and mixed-integer conic, with SOS, semi-continuous variables and disjunctions, after release 0.1 | §21 |
 | D17 | A node is pruned only on a safe bound or a verified certificate; an incumbent is verified in the original space after polishing | §21.3 |
+| D18 | Nonconvex optimization is in scope (2026-12-09), after release 0.2: local NLP, trust regions, nonlinear least squares, the convex–concave procedure, multi-objective scalarization, black-box methods with Bayesian optimization, spatial branch and bound, and MINLP | §22 |
+| D19 | Claims are graded: convex outcomes, `LocalOutcome`, `MixedOutcome` for global and mixed-integer search, `BlackBoxOutcome`; no outcome says more than its method proves | §1.1, §22.5 |
+| D20 | Derivatives come from automatic differentiation over the expression graph, not from differentiating Haskell functions; the term moves to `Nesterov.Expr`, and the modelling package is renamed `nesterov-model` | §2.1, §22.4 |
+| D21 | Randomized methods draw from a `splitmix` generator seeded from the settings, so D13 holds for them | §22.10 |
+| D22 | Black-box methods are `ask`/`tell` state machines in `ST`; evaluation is the caller's | §1.4, §22.10 |
+| D23 | `nesterov-blackbox` is a separate package | §2.1 |
+| D24 | The LDLᵀ has an inertia mode that reports wrong-sign pivots instead of replacing them | §4.3 |
+| D25 | A nonlinear problem that passes the DCP check is solved by the convex core | §22.11 |
+| D26 | Network LPs get the network simplex; multi-objective problems are scalarized, with no Pareto-front method of their own | §10.8, §22.8 |
 
 ### 18.2 Deferred
 
@@ -1591,6 +1700,12 @@ commercial solvers.
 | D-deferred-9 | Apache-2.0 for the whole project, which carries a patent grant and matches most upstreams | **Answered 2026-11-12**: no, BSD-3-Clause (D12). Reopen only if a port becomes large enough that per-file licences are awkward |
 | D-deferred-10 | A QP solver of the proximal or augmented-Lagrangian family (§19.7) | The Maros–Mészáros failures at M4 concentrating on degenerate problems that such methods handle |
 | D-deferred-11 | Conflict analysis, restarts and symmetry handling in branch and cut | The M13 campaign showing that the unsolved MIPLIB problems are dominated by infeasible subtrees or symmetry |
+| D-deferred-12 | A sparse symmetric indefinite factorization with pivoting, in the manner of MA57 | M18 failures, or more than a stated share of its iterations, traced to over-regularization in the inertia mode (§17.9) |
+| D-deferred-13 | An augmented-Lagrangian NLP method | M18 failures concentrating on problems where constraint qualifications fail, which the interior-point method and SQP do not solve |
+| D-deferred-14 | Sparse or approximate Gaussian processes, for Bayesian optimization beyond a few thousand observations | A user's budget past that size |
+| D-deferred-15 | Multi-objective black-box methods (expected hypervolume improvement, NSGA-II) | A user with a nonconvex or black-box multi-objective problem |
+| D-deferred-16 | Robust and stochastic convex programs; complementarity constraints and variational inequalities | A user need |
+| D-deferred-17 | The `ad` package for the oracle form | A user whose functions cannot be written as expressions |
 
 ---
 
@@ -1598,8 +1713,9 @@ commercial solvers.
 
 ### 19.1 Mixed-integer programming
 
-Moved into scope on 2026-12-03: §21 (D16). What remains future: a parallel tree search (§19.2,
-D-deferred-6), nonconvex MIQP, and integer problems with oracle constraints.
+Moved into scope on 2026-12-03: §21 (D16). Nonconvex MIQP and integer problems with nonlinear
+constraints followed on 2026-12-09 (§22.9, D18). What remains future: a parallel tree search
+(§19.2, D-deferred-6), and integer problems whose constraints are oracles, not expressions.
 
 ### 19.2 Parallelism and GPUs
 
@@ -1626,15 +1742,16 @@ rational certificates checked after a floating-point solve.
 ### 19.6 More cones and general convex programs
 
 Cones defined by a barrier oracle, as in [Hypatia], which admits spectral and sum-of-squares cones
-without extended formulations; and an interior-point method for smooth convex constraints given by
-oracles, which the oracle form (§5.2) does not yet reach.
+without extended formulations. The interior-point NLP method of §22.7 solves smooth convex
+constraints given by oracles, but its claim is local (§22.5). An oracle cannot be checked for
+convexity, so a global claim would need such a cone.
 
 ### 19.7 More solvers
 
 Proximal interior-point and augmented-Lagrangian QP methods [PIQP, ProxQP, QPALM], which tolerate
 degeneracy and infeasible subproblems (D-deferred-10); low-rank methods for large semidefinite
 programs; stochastic and incremental first-order methods; automatic differentiation for the oracle
-form through the `ad` package.
+form through the `ad` package (D-deferred-17; expressions are differentiated by §22.4).
 
 ### 19.8 Diagnosis
 
@@ -1648,6 +1765,14 @@ unboundedness.
 
 A C API and Python bindings, so that the library can be a CVXPY backend and appear in
 [CVXPYBench] directly; code generation for embedded targets from a session (§3.2).
+
+### 19.10 Beyond §22
+
+Each with a trigger in §18.2: a sparse indefinite factorization with pivoting (D-deferred-12); an
+augmented-Lagrangian NLP method (D-deferred-13); sparse Gaussian processes (D-deferred-14);
+multi-objective black-box methods (D-deferred-15); robust and stochastic programs, complementarity
+constraints and variational inequalities (D-deferred-16). Stochastic gradient methods for training
+models stay out of scope. Optimal control is a user of §22.7, not a product of its own.
 
 ---
 
@@ -1684,6 +1809,15 @@ Where to start for each part of the library. Full entries are in §20.2.
 | Robustness in practice (§3.6, §6) | [MosekDoc] | [AA00], [PFA17] |
 | Benchmarking (§15) | [OSQP] §8 | [DolanMore], [OSQPBench] |
 | Mixed-integer programming (§21) | [Achterberg07] | [Achterberg20], [Pajarito], [NeumaierShcherbina04], [Bonmin08] |
+| Trust regions and nonlinear least squares (§22.7) | [ConnGouldToint] | [Steihaug83], [MoreSorensen83], [More78], [Transtrum12], [NW] ch. 10 |
+| Automatic differentiation (§22.4) | [Griewank08] | [Gebremedhin05] |
+| Interior-point NLP and SQP (§22.7) | [Ipopt] | [FletcherLeyffer02], [NWW09], [SNOPT] |
+| Convex–concave procedure (§22.8) | [Lipp16] | [ShenDCCP] |
+| Global optimization (§22.9) | [TawarmalaniSahinidis05] | [McCormick76], [alphaBB], [Belotti09], [Vigerske18] |
+| Moment and sum-of-squares bounds (§22.9) | [Lasserre01] | [Parrilo03], [Shor87], [Jansson08] |
+| Derivative-free methods (§22.10) | [ConnScheinbergVicente] | [GaoHan12], [Powell09], [Powell94], [Hansen16], [StornPrice97] |
+| Bayesian optimization (§22.10) | [Garnett23] | [RasmussenWilliams], [Jones98], [Ament23], [BoTorch], [TuRBO], [Hvarfner24] |
+| Network flows (§10.8) | [AhujaMagnantiOrlin] | |
 
 ### 20.2 Bibliography
 
@@ -1814,6 +1948,58 @@ Where to start for each part of the library. Full entries are in §20.2.
 - [QPLIB] F. Furini et al. QPLIB: a library of quadratic programming instances. *Math. Programming Computation* 11, 2019.
 - [Mittelmann] H. D. Mittelmann. Benchmarks for optimization software. https://plato.asu.edu/bench.html
 
+**Nonconvex optimization** (§22; added 2026-12-09, none yet checked)
+
+- [ConnGouldToint] A. R. Conn, N. I. M. Gould, Ph. L. Toint. *Trust-Region Methods.* SIAM, 2000.
+- [Steihaug83] T. Steihaug. The conjugate gradient method and trust regions in large scale optimization. *SIAM J. Numer. Anal.* 20(3), 1983.
+- [MoreSorensen83] J. J. Moré, D. C. Sorensen. Computing a trust region step. *SIAM J. Sci. Stat. Comput.* 4(3), 1983.
+- [More78] J. J. Moré. The Levenberg–Marquardt algorithm: implementation and theory. In *Numerical Analysis*, Lecture Notes in Mathematics 630. Springer, 1978.
+- [Transtrum12] M. K. Transtrum, J. P. Sethna. Improvements to the Levenberg–Marquardt algorithm for nonlinear least-squares minimization. arXiv:1201.5885, 2012.
+- [Triggs00] B. Triggs, P. McLauchlan, R. Hartley, A. Fitzgibbon. Bundle adjustment — a modern synthesis. In *Vision Algorithms: Theory and Practice*. Springer, 2000.
+- [Griewank08] A. Griewank, A. Walther. *Evaluating Derivatives*, 2nd ed. SIAM, 2008.
+- [Gebremedhin05] A. H. Gebremedhin, F. Manne, A. Pothen. What color is your Jacobian? Graph coloring for computing derivatives. *SIAM Review* 47(4), 2005.
+- [FletcherLeyffer02] R. Fletcher, S. Leyffer. Nonlinear programming without a penalty function. *Math. Programming* 91, 2002.
+- [NWW09] J. Nocedal, A. Wächter, R. A. Waltz. Adaptive barrier update strategies for nonlinear interior methods. *SIAM J. Optim.* 19(4), 2009.
+- [SNOPT] P. E. Gill, W. Murray, M. A. Saunders. SNOPT: an SQP algorithm for large-scale constrained optimization. *SIAM J. Optim.* 12(4), 2002.
+- [RinnooyKanTimmer87] A. H. G. Rinnooy Kan, G. T. Timmer. Stochastic global optimization methods, part II: multi level methods. *Math. Programming* 39, 1987.
+- [JoeKuo08] S. Joe, F. Y. Kuo. Constructing Sobol sequences with better two-dimensional projections. *SIAM J. Sci. Comput.* 30(5), 2008.
+- [Lipp16] T. Lipp, S. Boyd. Variations and extension of the convex–concave procedure. *Optimization and Engineering* 17, 2016.
+- [ShenDCCP] X. Shen, S. Diamond, Y. Gu, S. Boyd. Disciplined convex-concave programming. IEEE Conference on Decision and Control, 2016.
+- [Ehrgott05] M. Ehrgott. *Multicriteria Optimization*, 2nd ed. Springer, 2005.
+- [McCormick76] G. P. McCormick. Computability of global solutions to factorable nonconvex programs: part I — convex underestimating problems. *Math. Programming* 10, 1976.
+- [alphaBB] C. S. Adjiman, S. Dallwig, C. A. Floudas, A. Neumaier. A global optimization method, αBB, for general twice-differentiable constrained NLPs. *Computers and Chemical Engineering* 22(9), 1998.
+- [TawarmalaniSahinidis05] M. Tawarmalani, N. V. Sahinidis. A polyhedral branch-and-cut approach to global optimization. *Math. Programming* 103, 2005.
+- [Belotti09] P. Belotti, J. Lee, L. Liberti, F. Margot, A. Wächter. Branching and bounds tightening techniques for non-convex MINLP. *Optimization Methods and Software* 24(4–5), 2009.
+- [Vigerske18] S. Vigerske, A. Gleixner. SCIP: global optimization of mixed-integer nonlinear programs in a branch-and-cut framework. *Optimization Methods and Software* 33(3), 2018.
+- [Lasserre01] J. B. Lasserre. Global optimization with polynomials and the problem of moments. *SIAM J. Optim.* 11(3), 2001.
+- [Parrilo03] P. A. Parrilo. Semidefinite programming relaxations for semialgebraic problems. *Math. Programming* 96, 2003.
+- [Shor87] N. Z. Shor. Quadratic optimization problems. *Soviet J. Computer and Systems Sciences* 25, 1987.
+- [Jansson08] C. Jansson, D. Chaykin, C. Keil. Rigorous error bounds for the optimal value in semidefinite programming. *SIAM J. Numer. Anal.* 46(1), 2008.
+- [ConnScheinbergVicente] A. R. Conn, K. Scheinberg, L. N. Vicente. *Introduction to Derivative-Free Optimization.* SIAM, 2009.
+- [GaoHan12] F. Gao, L. Han. Implementing the Nelder–Mead simplex algorithm with adaptive parameters. *Comput. Optim. Appl.* 51, 2012.
+- [Powell09] M. J. D. Powell. The BOBYQA algorithm for bound constrained optimization without derivatives. Report DAMTP 2009/NA06, University of Cambridge, 2009.
+- [Powell94] M. J. D. Powell. A direct search optimization method that models the objective and constraint functions by linear interpolation. In *Advances in Optimization and Numerical Analysis*. Kluwer, 1994.
+- [Hansen16] N. Hansen. The CMA evolution strategy: a tutorial. arXiv:1604.00772, 2016.
+- [StornPrice97] R. Storn, K. Price. Differential evolution — a simple and efficient heuristic for global optimization over continuous spaces. *J. Global Optim.* 11, 1997.
+- [RasmussenWilliams] C. E. Rasmussen, C. K. I. Williams. *Gaussian Processes for Machine Learning.* MIT Press, 2006.
+- [Garnett23] R. Garnett. *Bayesian Optimization.* Cambridge University Press, 2023.
+- [Jones98] D. R. Jones, M. Schonlau, W. J. Welch. Efficient global optimization of expensive black-box functions. *J. Global Optim.* 13, 1998.
+- [Srinivas10] N. Srinivas, A. Krause, S. Kakade, M. Seeger. Gaussian process optimization in the bandit setting: no regret and experimental design. ICML, 2010.
+- [Ament23] S. Ament, S. Daulton, D. Eriksson, M. Balandat, E. Bakshy. Unexpected improvements to expected improvement for Bayesian optimization. NeurIPS, 2023.
+- [BoTorch] M. Balandat et al. BoTorch: a framework for efficient Monte-Carlo Bayesian optimization. NeurIPS, 2020.
+- [TuRBO] D. Eriksson, M. Pearce, J. Gardner, R. D. Turner, M. Poloczek. Scalable global optimization via local Bayesian optimization. NeurIPS, 2019.
+- [Hvarfner24] C. Hvarfner, E. O. Hellsten, L. Nardi. Vanilla Bayesian optimization performs great in high dimensions. ICML, 2024.
+- [AhujaMagnantiOrlin] R. K. Ahuja, T. L. Magnanti, J. B. Orlin. *Network Flows.* Prentice Hall, 1993.
+- [MGH81] J. J. Moré, B. S. Garbow, K. E. Hillstrom. Testing unconstrained optimization software. *ACM Trans. Math. Software* 7(1), 1981.
+- [HockSchittkowski] W. Hock, K. Schittkowski. *Test Examples for Nonlinear Programming Codes.* Lecture Notes in Economics and Mathematical Systems 187. Springer, 1981.
+- [CUTEst] N. I. M. Gould, D. Orban, Ph. L. Toint. CUTEst: a constrained and unconstrained testing environment with safe threads. *Comput. Optim. Appl.* 60, 2015.
+- [VanderbeiAMPL] R. J. Vanderbei. AMPL models of the CUTE and Hock–Schittkowski test problems. https://vanderbei.princeton.edu/ampl/nlmodels/
+- [NISTStRD] National Institute of Standards and Technology. Statistical Reference Datasets, nonlinear regression. https://www.itl.nist.gov/div898/strd/
+- [COCO] N. Hansen, A. Auger, R. Ros, O. Mersmann, T. Tušar, D. Brockhoff. COCO: a platform for comparing continuous optimizers in a black-box setting. *Optimization Methods and Software* 36(1), 2021.
+- [MINLPLib] MINLPLib: a library of mixed-integer and continuous nonlinear programming instances. https://www.minlplib.org
+- [GLOBALLib] GAMS World. GLOBALLib. https://www.gamsworld.org/global/globallib.htm
+- [Gay05] D. M. Gay. Writing `.nl` files. Sandia National Laboratories, SAND2005-7907P, 2005.
+
 ### 20.3 Software, licences and the attribution policy
 
 | Software | Licence | Relation to this project |
@@ -1827,10 +2013,17 @@ Where to start for each part of the library. Full entries are in §20.2.
 | Pajarito.jl https://github.com/jump-dev/Pajarito.jl | MPL-2.0 | Algorithm of §21.5's outer approximation from [Pajarito]; reference solver |
 | SuiteSparse AMD https://github.com/DrTimothyAldenDavis/SuiteSparse | BSD-3-Clause | **Ported**: the ordering of §4.2 follows [AMD] and its reference implementation |
 | CVXPY https://www.cvxpy.org | Apache-2.0 | Atom library and canonicalizations as a reference for §12 |
-| `linear` ✓ https://hackage.haskell.org/package/linear | BSD-3-Clause | Dependency of `nesterov-dcp`; operator names and fixities mirrored (§12.5) |
+| `linear` ✓ https://hackage.haskell.org/package/linear | BSD-3-Clause | Dependency of `nesterov-model`; operator names and fixities mirrored (§12.5) |
 | ECOS, CVXOPT | GPL-3.0 | **Papers and documentation only.** Their source is not consulted for code, because the licence is incompatible with this project's |
 | PrimalSolver ✓ https://github.com/c-vision/Primal | Apache-2.0 | Prior art (§3.7): documentation and benchmark notes read; source consulted for design only, nothing ported. Optional benchmark reference (§15.4) |
 | MOSEK | proprietary | Public documentation and papers only (§3.6) |
+| Ipopt https://github.com/coin-or/Ipopt | EPL-2.0 | Algorithm of §22.7 from [Ipopt]; documentation and paper; nothing ported. Reference solver |
+| Couenne https://github.com/coin-or/Couenne | EPL-1.0 | Design reference for §22.9 from [Belotti09]; reference solver |
+| BoTorch https://botorch.org | MIT | Design reference for §22.10 from [BoTorch, Ament23]; reference solver |
+| pycma https://github.com/CMA-ES/pycma | BSD-3-Clause | Algorithm of §22.10 from [Hansen16]; reference solver |
+| PRIMA https://github.com/libprima/prima | BSD-3-Clause | Modern implementation of Powell's methods; reference for BOBYQA and COBYLA (§22.10) |
+| MINPACK, through SciPy https://scipy.org | BSD-3-Clause | Reference for nonlinear least squares (§22.13) |
+| COCO https://github.com/numbbo/coco | BSD-3-Clause | **Ported**: the BBOB test functions (§22.13) |
 
 **Policy** (D12).
 
@@ -1870,6 +2063,11 @@ solver defaults quoted in §21.6; the terms of the benchmark
 sets. PLAN M0.9 checks all three before any code cites them. The description of what [AA00] and
 [ART03] contain beyond their titles (§3.6 items 1 and 9) is from memory of the papers and is checked
 in the same step.
+
+Everything §22 added on 2026-12-09 is from memory: the "Nonconvex optimization" entries of §20.2,
+the licences of the software rows for Ipopt through COCO in §20.3, the terms of the benchmark sets
+of §22.13, and every statement in §22.2 about what another system does. PLAN M16.1 checks them
+before any code cites them.
 
 ---
 
@@ -2114,3 +2312,462 @@ since neither format has them. An LP-format reader is not planned.
 - **References** (§15.4): HiGHS and SCIP for MILP and MIQP, Pajarito for mixed-integer conic, and
   Primal (§3.7) for all three. Every reference's incumbent passes through this library's verifier
   before it is counted.
+
+---
+
+## 22. Nonconvex optimization
+
+Nonconvex optimization was moved into scope on 2026-12-09 (D18), after release 0.2. It covers local
+nonlinear programming, the methods that build on convex solves, global optimization and black-box
+methods. Like §21, it is numbered after §20 so that the numbers of §1–§20 stay stable (§2.9). The
+local and global solvers live in `nesterov` (`Nesterov.Solver.NLP.**`, `Nesterov.Sequential.**`,
+`Nesterov.Global.**`), the black-box methods in `nesterov-blackbox` (§2.1, D23).
+
+### 22.1 What is covered
+
+| Class | Methods | Claim (§22.5) |
+| :--- | :--- | :--- |
+| Smooth unconstrained or bound-constrained, nonconvex | Trust region; the line-search methods of §9 | local |
+| Nonlinear least squares | Gauss–Newton and Levenberg–Marquardt, with robust losses | local |
+| Smooth constrained (NLP) | Interior point with a filter line search; SQP | local |
+| Difference of convex functions | The convex–concave procedure over the convex core | local (critical point) |
+| Several convex objectives | Weighted sums and ε-constraints over the convex core | each point as its convex solve |
+| Factorable nonconvex, continuous or mixed-integer (QCQP, polynomial, MINLP) | Spatial branch and bound with convex relaxations; Shor and moment bounds | global, with a gap |
+| Any of the above, without a global proof | Multistart with local solves | local, best of several |
+| Black box, cheap to evaluate | Nelder–Mead, BOBYQA, COBYLA, CMA-ES, differential evolution | none beyond the observed values |
+| Black box, expensive or noisy | Bayesian optimization | none beyond the observed values |
+
+Still out of scope: §19.10.
+
+### 22.2 Prior art
+
+What each system is, and what this design takes from it. This section is from memory and is checked
+in PLAN M16.1 (§20.5).
+
+- **Ipopt** [Ipopt]: a primal-dual interior-point method for NLP with a filter line search, inertia
+  correction by regularizing the Hessian block, a feasibility restoration phase and second-order
+  corrections. *Taken:* the algorithm of §22.7 whole, with its published default parameters as
+  starting values (§20.3 item 4). *Not taken:* its dependence on an external sparse indefinite
+  solver (MA27, MA57, MUMPS). The inertia mode of §4.3 stands in for it (D24, D-deferred-12).
+- **SNOPT** [SNOPT]: SQP with a limited-memory quasi-Newton Hessian, efficient when there are few
+  degrees of freedom and when solves are warm-started. *Taken:* SQP as the second NLP method, for
+  small problems and parametric sequences.
+- **MINPACK and Ceres**: Levenberg–Marquardt with Moré's scaling [More78] (MINPACK); robust losses,
+  sparse Jacobians and bundle-adjustment structure (Ceres). *Taken:* §22.7's least squares, with
+  the robust-loss correction of [Triggs00].
+- **BARON, Couenne and SCIP** [TawarmalaniSahinidis05, Belotti09, Vigerske18]: spatial branch and
+  bound over factorable expressions, with bound tightening, polyhedral relaxations of nonconvex
+  terms and convexity detection. *Taken:* the architecture of §22.9, built on §21's search.
+- **DCCP** [ShenDCCP]: the convex–concave procedure for CVXPY. *Taken:* §22.8. Here the
+  difference-of-convex split is checked by types (§13.13).
+- **BoTorch and Ax** [BoTorch]: Bayesian optimization with Monte Carlo acquisition functions, log
+  expected improvement [Ament23], and lengthscale priors that make standard GPs work in higher
+  dimensions [Hvarfner24]. *Taken:* the defaults of §22.10. *Not taken:* PyTorch's automatic
+  differentiation. Gradients of the acquisition functions are written by hand and tested against
+  finite differences.
+- **pycma** [Hansen16] and **PRIMA** (Powell's methods): the references for §22.10's
+  derivative-free methods.
+- **NLopt**: a collection of local and global derivative-free and gradient methods behind one API.
+  *Not taken:* algorithms selected only by name. Here a plan chooses, and each method's claim is
+  typed.
+
+### 22.3 Problem forms
+
+Three forms, by how much structure the solver can see:
+
+```haskell
+-- Functions with derivatives from the user or from §22.4. Smooth (§5.2) is the case m = 0.
+data Nonlinear = Nonlinear
+  { dim, rows   :: Int
+  , lower, upper :: Vector Double                                   -- variable bounds, ±∞
+  , rowLower, rowUpper :: Vector Double                             -- l ≤ c(x) ≤ u, ±∞
+  , objective   :: forall s. MVec s -> MVec s -> ST s Double        -- f and ∇f
+  , constraints :: forall s. MVec s -> MVec s -> ST s ()            -- c(x) and J's values
+  , jacobian    :: Pattern
+  , hessian     :: Maybe LagrangianHessian                          -- pattern and values of ∇²L, or none
+  }
+
+-- An expression graph (§22.4): everything above, derived; plus structure for §22.9.
+data NonlinearProblem = NonlinearProblem { graph :: Expr.Graph, kinds :: Vector VarKind, ... }
+
+-- No functions at all: evaluation is the caller's (§22.10).
+data BlackBox = BlackBox
+  { space       :: Vector Dimension      -- continuous [l, u], integer [l, u], or categorical with k levels
+  , constraints :: Int                   -- black-box constraint values returned with each observation
+  , noise       :: NoiseModel            -- none, known variance, or to be learned
+  }
+```
+
+`mkNonlinear` checks dimensions, patterns and bounds, as `mkProblem` does (§5.1). A
+`NonlinearProblem` compiles to a `Nonlinear` for the local solvers. Its graph is kept for the global
+solver, which needs to see every operation.
+
+### 22.4 Expressions and derivatives
+
+The untyped term of §12.2 moves to `nesterov` as `Nesterov.Expr` (D20). The typed DCP layer wraps it
+as before. Nonlinear models (§22.12) build it directly, and the `.nl` reader produces it.
+
+- **Atoms.** Those of §12.3 plus the nonconvex ones: products and quotients of expressions, integer
+  and real powers, `sin`, `cos`, `tan`, `atan`, `tanh`, `sqrt`, `exp`, `log`, `abs`, `min` and
+  `max`. Each atom declares its domain, its derivatives, its interval extension, its convexity on
+  an interval (for §22.9) and whether it is smooth. `abs`, `min` and `max` are marked nonsmooth. A
+  local solver warns when it is given them.
+- **Hash-consed graph.** Terms are already hashed for memoization (§12.6). The graph is the term
+  with shared subterms identified, ordered topologically once.
+- **Reverse mode** [Griewank08] on a tape in `ST`: a forward sweep writes values into a preallocated
+  array, and a reverse sweep accumulates adjoints. Re-evaluation at a new point allocates nothing.
+  The gradient costs a small constant times the function, as [Griewank08] bounds it, and a
+  benchmark checks the ratio.
+- **Sparse derivatives.** The Jacobian's pattern comes from the graph. Its values come from
+  forward or reverse sweeps compressed by a coloring of the pattern. The Hessian of the Lagrangian
+  is computed by forward-over-reverse Hessian–vector products compressed by a star coloring
+  [Gebremedhin05]. Patterns are computed once per problem.
+- **Interval evaluation** of every atom with outward rounding. Each operation on floating-point
+  bounds widens the result by one unit in the last place. Round-to-nearest errs by at most half of
+  one, so the widened interval encloses the exact one. It serves §22.6's analysis and §22.9's
+  relaxations.
+- **Domain errors.** Evaluating outside an atom's domain (the log of a negative number) gives a
+  value, `OutOfDomain`, never a NaN in an iterate (§4.6 rule 5). The line searches treat it as a
+  failed trial point.
+
+Haskell functions are not differentiated (§0.2). The `ad` package for the oracle form is
+D-deferred-17.
+
+### 22.5 Outcomes and the verifier
+
+One outcome type per grade of claim (D19):
+
+```haskell
+data LocalOutcome
+  = LocallyOptimal    Order Accuracy LocalSolution Measures   -- KKT conditions verified
+  | LocallyInfeasible InfeasiblePoint Measures                -- stationary for the constraint violation
+  | BelowLimit        LocalSolution Measures                  -- feasible, objective below the limit
+  | Stopped           StopReason BestIterate Measures
+
+data Order = Critical | FirstOrder | SecondOrder
+
+data BlackBoxOutcome = BestFound Observed History StopReason
+```
+
+Global search returns `MixedOutcome` (§21.3) unchanged. Its `Bound` is safe and its incumbent is
+verified. Its `Unbounded` constructor is not produced for nonlinear problems, because a ray and a
+point prove nothing there.
+
+- **`LocallyOptimal FirstOrder`**: the verifier measures, in the original space, the KKT
+  conditions: stationarity of the Lagrangian, primal feasibility of rows and bounds, complementarity
+  of the multipliers, and their signs. Each is relative to the magnitudes of its terms, as in §6.6,
+  at the accuracy preset. A `LocalSolution` holds `x`, the row multipliers and the bound
+  multipliers.
+- **`SecondOrder`** adds a check that the Hessian of the Lagrangian is positive semidefinite on the
+  null space of the active constraints. The verifier finds the inertia of the KKT matrix restricted
+  to the active set with its own factorization from `nesterov-linalg`. It reports second order only
+  when this check passes. It needs the Hessian, so `Order` is `FirstOrder` for problems without one.
+- **`Critical`** is the claim of the convex–concave procedure (§22.8): the point is feasible, and the
+  convex subproblem linearized at the point returns the point itself.
+- **`LocallyInfeasible`** is not a proof. It is a point where the constraint violation is positive
+  and stationary, which is what a restoration phase that fails can show. Its name says so, and it
+  carries the violation and its stationarity measure.
+- **`BelowLimit`** replaces "unbounded": a verified feasible point whose objective is below a limit
+  (default `−10²⁰`, Ipopt's convention).
+- **`BestFound`** reports the best observed point: for noisy problems, the observed point with the
+  best posterior mean, with that mean and its standard deviation. The constraint values are as
+  observed. Nothing is claimed about optimality.
+
+There are no conversions between these types. A user who knows the problem is convex can solve it
+through the convex core (D25) and get an `Outcome`.
+
+### 22.6 Robustness for nonlinear problems
+
+The layer of §6, adapted:
+
+- **Analysis** (§6.1) adds interval evaluation of the objective and constraints over the variable
+  bounds. It warns about atoms whose domain is not implied by the bounds, ranges of derivative
+  magnitudes at the start point, nonsmooth atoms and unbounded variables in nonconvex terms.
+- **Presolve** applies §6.2's reductions to linear rows and to variables that appear only linearly.
+  Nonlinear rows are kept as they are, except for bound tightening, which the global solver uses
+  (§22.9).
+- **Scaling** uses gradients at the start point: the objective and each row are scaled so that their
+  largest gradient entries are at most a set value, as [Ipopt] does. Factors are rounded to powers
+  of two (§6.4).
+- **One termination definition and one verifier**, in the original space (§22.5), with the presets
+  of D14.
+- **Set-backs** (§6.7) add: an inertia correction, an increase of the regularization, a failed trial
+  point outside an atom's domain, an entry into restoration, and a filter that rejects every trial
+  point. The fallback chain for NLP is the interior-point method, then the same with an exact
+  Hessian replaced by L-BFGS or the reverse, then SQP from the best iterate when the problem is
+  small.
+
+### 22.7 Local solvers
+
+**Trust region** (added to §9.2): Steihaug–CG for large or matrix-free problems [Steihaug83];
+Moré–Sorensen with the eigendecomposition of §4.4 for small dense ones [MoreSorensen83]; bounds by a
+projected step [ConnGouldToint]. It is the default when a Hessian or Hessian–vector product exists
+and convexity is not known. Newton with a modified Cholesky factorization stays for convex `f`.
+
+**Nonlinear least squares.** The form is residuals `r(x)` with Jacobian `J`, minimizing
+`½ Σ ρ(rᵢ²)` with `ρ` the identity or a robust loss (Huber, Cauchy, soft-ℓ₁, arctan).
+
+- Levenberg–Marquardt as a trust-region method with Moré's scaling [More78]. The step solves the
+  augmented least-squares system by the sparse QR or normal equations of §10.3, chosen by symbolic
+  cost, or by LSMR when matrix-free.
+- Geodesic acceleration [Transtrum12] as an option, for narrow curved valleys.
+- Robust losses by the correction of [Triggs00], which keeps the step a least-squares step.
+- Bounds by a projected trust-region step.
+- The nonlinear models (§22.12) recognize a sum of squared expressions, so a user does not choose
+  this form by hand.
+
+**Interior-point NLP** [Ipopt]. Inequality rows get slacks and the problem becomes a sequence of
+barrier problems. Each iteration solves the primal-dual system
+
+```
+[ W + Σ + δ_w I        Jᵀ     ] [Δx]   [r₁]
+[      J            −δ_c I    ] [Δλ] = [r₂]
+```
+
+with the quasidefinite LDLᵀ of §4.3 in inertia mode (D24). `W` is the Hessian of the Lagrangian,
+or its L-BFGS approximation. The inertia must be `(n, m, 0)`: on a wrong-sign pivot `δ_w` grows by
+[Ipopt]'s rule, and `δ_c` is used when `J` appears rank-deficient. Other components:
+
+- the fraction-to-the-boundary rule;
+- a filter line search with second-order corrections [FletcherLeyffer02];
+- a restoration phase that minimizes the ℓ₁ constraint violation, itself a smaller NLP of the same
+  kind, and gives `LocallyInfeasible` when it ends at a stationary point;
+- the monotone barrier update by default, and the adaptive update of [NWW09] as an option;
+- warm starts from a primal-dual point with a shifted barrier.
+
+The KKT matrix shares its pattern across iterations, so the symbolic analysis of §4.2 runs once.
+
+**SQP** [SNOPT]: an active-set method for small problems and sequences of related problems (model
+predictive control). QP subproblems are solved by the dual active set (§10.1), which needs a
+positive definite Hessian. A damped BFGS approximation keeps it so. An ℓ₁ merit function or a filter
+decides acceptance. Its warm start from the previous active set is why it exists alongside the
+interior-point method.
+
+**Multistart** [RinnooyKanTimmer87]: start points from a scrambled Sobol sequence [JoeKuo08] over
+the bounds, seeded (D21). Starts are clustered so that local solves are not repeated from points
+near a minimum already found. The result is the best `LocalOutcome`, with the distinct local optima
+in the report. Its claim stays local.
+
+### 22.8 Sequential convex methods and several objectives
+
+**The convex–concave procedure** [Lipp16, ShenDCCP]. A problem
+
+```
+minimize f₀(x) − g₀(x)   subject to   fᵢ(x) − gᵢ(x) ≤ 0
+```
+
+with every `fᵢ` and `gᵢ` convex is solved by replacing each `gᵢ` by its linearization at the
+current point and solving the convex problem that results. With a penalty on slack variables whose
+weight grows, the start point need not be feasible [Lipp16]. In the typed language each `gᵢ` is an
+`Expr m Identity 'Convex g` (§12), so the split is checked when the program is compiled (§13.13).
+The linearization `gᵢ(x_k) + ∇gᵢ(x_k)ᵀ(x − x_k)` is affine in the parameters `x_k` and `∇gᵢ(x_k)`.
+The subproblem is therefore compiled once as a parametrized model (§12.7) and re-solved through a
+session. Gradients of convex atoms come from §22.4, and a subgradient at a kink comes from the
+canonicalized subproblem's duals. The result is `LocallyOptimal Critical` (§22.5).
+
+**Several objectives** [Ehrgott05], by scalarization only (D26):
+
+- **Weighted sums** give the supported Pareto points, one convex solve per weight vector.
+- **ε-constraints** give every Pareto point of a convex problem: one objective is minimized with the
+  others bounded.
+- Both are parametrized models, so a front is a sequence of re-solves.
+- Each point is a verified `Outcome`. A filter removes dominated points, and the front reports the
+  weights or bounds that produced each point.
+
+### 22.9 Global optimization
+
+Spatial branch and bound over factorable problems, in §21's search (one `step` per node,
+deterministic, `MixedOutcome`). Integer variables are handled as in §21, so MINLP needs no second
+search.
+
+- **Bounds are required** on every variable that occurs in a nonconvex term. Where none are given,
+  bound tightening must derive them. Otherwise the problem is reported as unsuitable for a global
+  solve, and a local solve is offered in the plan.
+- **Relaxations.** Each node's relaxation is a convex problem in (P)'s form. The analysis of
+  §22.4 classifies every subexpression by its convexity on the node's box:
+  - Convex subexpressions are canonicalized exactly, through §12.6.
+  - Bilinear terms and compositions get McCormick envelopes [McCormick76].
+  - Univariate atoms get secants and tangents on the box.
+  - Remaining twice-differentiable terms get αBB underestimators, with `α` from an interval bound on
+    the Hessian [alphaBB].
+  - Polyhedral parts are kept polyhedral, so the dual simplex warm-starts at every node
+    [TawarmalaniSahinidis05].
+- **Outward rounding.** Every coefficient of a relaxation is computed in interval arithmetic
+  (§22.4), and its rounded value is chosen on the side that keeps the relaxation valid. A
+  relaxation that cuts off a feasible point is the quiet failure of §17.10.
+- **Bound tightening**: feasibility-based tightening by forward and backward interval propagation
+  through the graph at every node; optimization-based tightening at the root with a work limit;
+  tightening from reduced costs against the incumbent [Belotti09].
+- **Branching** on a variable that occurs in the term with the largest relaxation error, at a point
+  between the relaxation's value and the middle of the box. Reliability pseudo-costs come from §21.5.
+- **Safe bounds** (D17). Every variable is bounded, so the correction of [NeumaierShcherbina04]
+  always applies to the relaxation's dual point.
+- **Incumbents**: the local NLP solver of §22.7 at selected nodes, with integers fixed. The
+  heuristics of §21.5 run over the relaxation. Every incumbent is verified in the original space at
+  the accuracy preset (§21.3).
+- **Shor and moment bounds.** For a QCQP, the Shor relaxation [Shor87], and for a polynomial problem
+  of low degree and dimension, the moment relaxation at a chosen level [Lasserre01, Parrilo03],
+  solved by the semidefinite interior-point method (§7). A semidefinite dual objective is a valid
+  bound only after the correction of [Jansson08] for the dual's measured violation, given a bound
+  on the primal variable's eigenvalues that the variable bounds supply. The corrected bound is used
+  at the root and, for small problems, at nodes.
+- **Convex MINLP** is solved by outer approximation [Pajarito]. §21.5's master gets gradient cuts
+  for convex nonlinear constraints, besides `K*` cuts for conic ones. Convexity is proved by the
+  DCP check or by interval analysis over the box, never assumed.
+
+### 22.10 Black-box methods (`nesterov-blackbox`)
+
+**Ask and tell** (D22):
+
+```haskell
+setup :: BBSettings -> BlackBox -> ST s (Either SetupError (Optimizer s))
+ask   :: Optimizer s -> Int -> ST s [Point]                    -- up to q points to evaluate
+tell  :: Optimizer s -> [(Point, Observation)] -> ST s ()
+best  :: Optimizer s -> ST s (Maybe Observed)
+
+data Observation = Observed Double (Vector Double) (Maybe Double)  -- value, constraints, noise sd
+                 | Failed                                          -- the evaluation did not complete
+```
+
+- The pure driver `minimizeBB` takes `Point -> Observation`.
+- The `IO` driver `minimizeBBIO` takes `Point -> IO Observation`, a concurrency limit, and §1.4's
+  deadline, cancel and log hooks. It evaluates a batch with `async`.
+- A run is resumed by replaying its history into `tell`. Given the seed (D21), this reproduces the
+  state exactly, so no workspace needs to be serialized.
+- A `Failed` evaluation is recorded as an infeasible point. Bayesian optimization models failures as
+  a constraint.
+
+**Methods for cheap evaluations:**
+
+- **Nelder–Mead** with dimension-adaptive parameters [GaoHan12] and restarts.
+- **BOBYQA** [Powell09] for bound constraints and **COBYLA** [Powell94] for general black-box
+  constraints: model-based trust regions [ConnScheinbergVicente].
+- **CMA-ES** with IPOP and BIPOP restarts [Hansen16]: the default for rugged or multimodal
+  functions. Its covariance update uses the dense eigendecomposition of §4.4.
+- **Differential evolution** [StornPrice97] with self-adaptive parameters, for mixed and
+  categorical spaces at large budgets.
+
+**Bayesian optimization**, for expensive or noisy evaluations:
+
+- **Surrogate.** A Gaussian process [RasmussenWilliams]: Matérn-5/2 kernel with per-dimension
+  lengthscales, inputs mapped to the unit cube, outputs standardized. Hyperparameters are fitted by
+  maximizing the marginal likelihood with the lengthscale priors of [Hvarfner24], using L-BFGS-B
+  (§9.2) from several starts. The posterior uses the dense Cholesky of §4.4, with jitter that grows
+  on failure (a set-back).
+- **Noise**: none, a known variance per observation, or a learned homoscedastic variance.
+- **Acquisition**: log expected improvement [Ament23] by default; log noisy expected improvement with
+  noise; upper confidence bound [Srinivas10] and probability of improvement as options. Constraints
+  multiply the probability of feasibility under their own GPs.
+- **Batches**: `q > 1` points by Monte Carlo acquisition over fixed quasi-random base samples
+  [BoTorch]. The samples are fixed, so the acquisition is a deterministic, differentiable function
+  and the run is reproducible.
+- **Acquisition optimization**: L-BFGS-B from the best of a Sobol set of raw candidates. Gradients of
+  the acquisition are written by hand and tested against finite differences.
+- **Initial design**: a scrambled Sobol set of size `2d + 2` unless the user supplies points.
+- **Integer and categorical inputs**: rounding inside the kernel's input transform, and an optimizer
+  that alternates between continuous and discrete coordinates.
+- **Higher dimensions**: TuRBO's trust region around the incumbent [TuRBO], as an option.
+- **Size**: exact GPs up to a few thousand observations. Sparse GPs are D-deferred-14.
+- **Robustness**: `ask` always returns points. If the GP cannot be fitted, the method falls back to
+  the previous hyperparameters, then to the next Sobol point. If the acquisition optimizer fails, it
+  takes the best raw candidate. Each fallback is a set-back in the report.
+
+**Selection.** `planBB` chooses from the budget per dimension, whether the evaluation is declared
+noisy or expensive, and the constraints. Expensive or noisy: Bayesian optimization. Cheap and
+smooth, with bounds: BOBYQA. With black-box constraints: COBYLA. Cheap and rugged: CMA-ES. Mixed or
+categorical at large budgets: differential evolution. The rules are data, with reasons, as in §11.3.
+
+### 22.11 The front end
+
+```haskell
+solveNonlinear :: NLSettings -> NonlinearProblem -> Either Outcome LocalOutcome
+solveGlobal    :: GlobalSettings -> NonlinearProblem -> MixedOutcome
+minimizeLocal  :: NLSettings -> Nonlinear -> Vector Double -> LocalOutcome
+```
+
+`planNonlinear` is pure and total, like `plan` (§11.3), with reasons. Rules, first match first:
+
+| # | If | Then | Because |
+| :--- | :--- | :--- | :--- |
+| 1 | The user named a solver | that solver | §11.3 rule 1 |
+| 2 | The graph passes the DCP check (`Dynamic.check`, §12.8) | canonicalize and solve with the convex core; `Left Outcome` | A convex claim is stronger (D25) |
+| 3 | Integer variables, or a global solve requested | spatial branch and bound (§22.9) | |
+| 4 | A sum of squared expressions, no constraints beyond bounds | nonlinear least squares | |
+| 5 | No constraints beyond bounds | trust region, or L-BFGS-B without second derivatives | |
+| 6 | Small, with a warm start | SQP | |
+| 7 | Otherwise | interior-point NLP | The default for NLP |
+
+A start point is required for rules 4–7 when no bounds give one. Otherwise the projection of zero
+onto the bounds is used, and the analysis warns.
+
+### 22.12 In the modelling language
+
+`Nesterov.Model.Nonlinear` in `nesterov-model`:
+
+```haskell
+newtype NExpr m (f :: Type -> Type)        -- the same term, with no curvature or sign index
+
+instance Num (NExpr m Identity); instance Fractional (NExpr m Identity); instance Floating (NExpr m Identity)
+
+nlVariable  :: (Shape f) => Bounds f -> NModel m (NExpr m f)
+intVariable :: (Shape f) => Bounds f -> NModel m (NExpr m f)
+(<=.), (==.) :: NExpr m f -> NExpr m f -> NModel m (Multiplier m f)
+fromDCP     :: Expr m f c g -> NExpr m f                       -- a convex expression, kept exact
+
+solveNL      :: NLSettings     -> (forall m. NModel m (NObjective m, Query m a)) -> NLModelOutcome a
+solveGlobalM :: GlobalSettings -> (forall m. NModel m (NObjective m, Query m a)) -> MixedModelOutcome a
+```
+
+- **`linear`'s own operators work here.** D10's reason for re-exporting them does not apply:
+  without curvature indices, `NExpr m Identity` is a lawful `Num`. So `V3 (NExpr m Identity)` takes
+  `^+^`, `dot` and `!*` from `linear` directly.
+- **`fromDCP`** lets a model state that a part is convex. The global solver then relaxes only the
+  rest.
+- **The DC interface** of §22.8 is `Nesterov.DCP.DC`. Its `minimizeDC` and `(<=~)` take convex
+  expressions on both sides of the difference (§13.13).
+- **Several objectives** are `paretoWeighted` and `paretoEpsilon` over a list of `Objective m`,
+  returning a list of `ModelOutcome`.
+- `NLModelOutcome a` has the shape of `Either ModelOutcome LocalOutcome`. `a` exists under
+  `Solved` and `LocallyOptimal`, and nowhere else.
+
+### 22.13 Testing and benchmarks
+
+- **Derivatives:**
+  - Gradients, Jacobians and Hessians of random graphs agree with exact rational evaluation where
+    every atom is rational, and with finite differences elsewhere.
+  - Hessians are symmetric.
+  - Computed patterns contain every nonzero.
+  - The coloring compresses without loss, checked by recovery of the dense matrix.
+- **Intervals:** for random graphs and boxes, the interval evaluation contains the function's value
+  at every sampled point, computed in exact arithmetic where possible.
+- **The verifier**, as in §14.2: hand-built KKT points, points that miss each condition by just more
+  than the tolerance, and a saddle point that passes first order and fails second order.
+- **Convex agreement:** every convex problem in the corpus (§14.3) solved by the NLP solver reaches
+  the convex core's objective, to tolerance. This is the differential test of §14.3 extended across
+  the boundary between the convex and nonconvex solvers.
+- **Global:**
+  - Brute force for box-constrained nonconvex QPs of up to eight variables: enumerating the active
+    sets of the KKT system gives the exact global optimum.
+  - Each relaxation is valid: its value never exceeds the objective at sampled feasible points of
+    the box.
+  - Node counts are goldens.
+- **Black box:**
+  - CI checks determinism, with exact goldens of evaluated points for fixed seeds.
+  - Gaussian-process posteriors against a dense closed form; likelihood and acquisition gradients
+    against finite differences.
+  - Quality over many seeds is measured nightly, never gated in CI (§17.11).
+- **Sets** (fetched and pinned as in §15.2), with references (§15.4):
+
+| Set | Class | Reference |
+| :--- | :--- | :--- |
+| [MGH81] | unconstrained, least squares | SciPy, Ceres optional |
+| [NISTStRD] nonlinear regression, both starting points | least squares | MINPACK through SciPy |
+| [HockSchittkowski] and the CUTE subset in [VanderbeiAMPL]'s AMPL form, read as `.nl` [Gay05] | NLP | Ipopt |
+| [COCO]'s BBOB noiseless suite, dimensions 2 to 20 | black box | pycma, PRIMA, BoTorch |
+| [GLOBALLib] and the nonconvex continuous part of [QPLIB] | global | SCIP, Couenne |
+| [MINLPLib] subset | MINLP | SCIP, Couenne |
+
+- **Metrics:** §15.3's for local methods, with every reference's point passed through this
+  library's KKT verifier. For black-box methods, COCO's runtime distributions to fixed targets, and
+  the final regret at a fixed budget, as medians over seeds. Every subset is chosen before any
+  measurement and recorded in `bench/PINS` (§15.3).
