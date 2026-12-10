@@ -769,15 +769,21 @@ the cone dimensions cover the rows; and that every cone's parameters are valid: 
 constant `t` row for `Box` (§5.3), `0 < α < 1` for `Power α`, and for `GenPower α k` an `α` with
 positive entries summing to one and `k ≥ 1`. A `Box` bound whose magnitude is at least
 `infinityBound`, a field of `ProblemData` (default `10²⁰`, the convention of MPS files and of MOSEK,
-§3.6 item 14), is read as infinite. Each such replacement is returned beside the problem, so it is
-never silent; the analysis (§6.1) reports them, and the `Report` of every outcome lists them,
-because the outcome is about the problem as replaced. Setting `infinityBound` to `∞` turns the rule
-off. After `mkProblem`, no solver re-validates. Convexity of `P` is not decidable cheaply and is not
-assumed: the factorization's sign check detects an indefinite `P` and the outcome says so
-(`NotConvex`, §5.4).
+§3.6 item 14), is read as infinite. The rule also covers a variable bound written as a row, a
+`NonNeg` row with a single nonzero `a`, which says `x ≤ b/a` or `x ≥ b/a` by the sign of `a`. When
+`|b/a| ≥ infinityBound`, the bound is read as infinite with its sign: on the loose side (an upper
+bound of at least `infinityBound`, a lower bound of at most `−infinityBound`) the row bounds nothing
+and is dropped; on the other side no finite `x` meets it, and `mkProblem` returns a `ProblemError`.
+Each such replacement is returned beside the problem, so it is never silent; the analysis (§6.1)
+reports them, and the `Report` returned with every outcome lists them (§5.4), because the outcome is
+about the problem as replaced. Setting `infinityBound` to `∞` turns the rule off. After `mkProblem`,
+no solver re-validates. Convexity of `P` is not decidable cheaply and is not assumed: the
+factorization's sign check detects an indefinite `P` and the outcome says so (`NotConvex`, §5.4).
 
 Convenience constructors build (P) from the common forms: `lp` (`min cᵀx, Ax = b, l ≤ x ≤ u`),
-`qp` (`l ≤ Ax ≤ u`, OSQP's form), `socp`, `sdp`. They are the only place those forms exist.
+`qp` (`l ≤ Ax ≤ u`, OSQP's form), `socp`, `sdp`. They are the only place those forms exist. `lp`
+and the MPS and QPS readers write variable bounds as `Box` rows, never as one `NonNeg` row per
+bound.
 
 ### 5.2 The oracle form
 
@@ -866,8 +872,11 @@ data StopReason = IterationLimit | TimeLimit | Cancelled | Stalled Indication
 - `Stalled` carries what the iterates indicate when neither a solution nor a certificate was
   reached: `τ` and `κ` both tending to zero suggests an ill-posed problem (feasible but with no
   attained optimum, or weakly infeasible [PFA17]).
-- Every outcome carries a `Report`: the plan (§11.3), each solver run with its iteration count and
-  time, the fallbacks taken, and the analyzer's warnings (§6.1).
+- Every outcome is returned with a `Report`: the plan (§11.3), each solver run with its iteration
+  count and time, the fallbacks taken, and the analyzer's warnings (§6.1). The report is not
+  evidence, so it is not part of the outcome: every solve function returns
+  `data Result o = Result { outcome :: o, report :: Report }`, which the front end builds around the
+  verifier's outcome (§6.6, §15.2).
 
 ---
 
@@ -983,7 +992,8 @@ A primal infeasibility certificate `z`, normalized so that `bᵀz = −1`, must 
   after every inverse of §6.5, not a solver's internal state. `verify :: Preset -> Problem 'Original
   -> Claim 'Original -> Outcome` then builds the `Outcome` from exactly the values it measured, so a
   value that is right inside and wrong in the report is caught (§3.7), and no `Outcome` exists
-  before a measurement (§15.2). The front end adds the `Report`, which is not evidence.
+  before a measurement (§15.2). The front end returns the `Report` beside the outcome, in a
+  `Result` (§5.4), because the report is not evidence.
 - The verifier shares no code with the solvers beyond the matrix–vector product and the cone
   distance (§2.6 rule 4), and it is the most heavily tested module in the library.
 
@@ -1273,18 +1283,18 @@ always contains the plan.
 ### 11.4 The API
 
 ```haskell
-solve     :: Settings -> Problem -> Outcome                         -- pure; iteration limits only
-solveIO   :: Settings -> Hooks -> Problem -> IO Outcome             -- deadline, cancel, log
+solve     :: Settings -> Problem -> Result Outcome                  -- pure; iteration limits only
+solveIO   :: Settings -> Hooks -> Problem -> IO (Result Outcome)    -- deadline, cancel, log
 plan      :: Settings -> Problem -> Plan                            -- what solve would do, and why
-minimize  :: SmoothSettings -> Composite -> Vector Double -> SmoothOutcome
+minimize  :: SmoothSettings -> Composite -> Vector Double -> Result SmoothOutcome
 
 -- Sessions: factor once, solve many.
 withSession   :: Settings -> Problem -> (forall s. Session s -> ST s a) -> Either SetupError a
 withSessionIO :: Settings -> Problem -> (forall s. Session s -> IO a) -> IO (Either SetupError a)
 update        :: Session s -> Update -> ST s (Either UpdateError ())  -- q, b, bounds; values of P, A
 updateIO      :: Session s -> Update -> IO (Either UpdateError ())
-resolve       :: Session s -> ST s Outcome
-resolveIO     :: Session s -> Hooks -> IO Outcome                       -- deadline, cancel, log
+resolve       :: Session s -> ST s (Result Outcome)
+resolveIO     :: Session s -> Hooks -> IO (Result Outcome)              -- deadline, cancel, log
 ```
 
 `withSessionIO` is for loops driven from outside, such as model predictive control: `updateIO` and
@@ -1485,7 +1495,7 @@ maximize :: (IsConcave c) => Expr m Identity c g -> Objective m
 value :: Expr m f c g -> Query m (f Double)
 dual  :: Dual m f     -> Query m (f Double)
 
-solveModel :: Settings -> (forall m. Model m (Objective m, Query m a)) -> ModelOutcome a
+solveModel :: Settings -> (forall m. Model m (Objective m, Query m a)) -> Result (ModelOutcome a)
 ```
 
 `maximize e` is canonicalized as `minimize (negated e)`, and the outcome's objective values are
@@ -1522,7 +1532,7 @@ a nonlinear atom to one. Every model is therefore affine in its parameters in th
 ```haskell
 compile     :: Settings -> (forall m. Model m (Objective m, Params m p, Query m a))
             -> (forall s. Compiled s p a -> ST s r) -> Either SetupError r
-resolveWith :: Compiled s p a -> p Double -> ST s (ModelOutcome a)
+resolveWith :: Compiled s p a -> p Double -> ST s (Result (ModelOutcome a))
 ```
 
 `Params m p` gathers the model's parameters into one `linear` container `p` (a record of shapes, or
@@ -1610,7 +1620,7 @@ therefore says exactly what was measured and what was only enumerated:
 data MixedOutcome
   = Optimal     Incumbent Bound Measures          -- relative gap within the setting
   | Feasible    Incumbent Bound StopReason Measures
-  | Infeasible  Exhausted
+  | Infeasible  Exhausted                          -- the search tree, with its rigour
   | Unbounded   DualCertificate Incumbent Measures -- a ray of the relaxation, and a feasible point
   | NoIncumbent Bound StopReason
 
@@ -1624,7 +1634,7 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
   incumbent is accepted, it is **polished**: the integer variables are fixed at their rounded values
   and the continuous problem is solved again. That solution is verified like any continuous outcome.
   A rounded point that fails is not an incumbent.
-- **Nodes are pruned only on safe bounds** (D17). A node's lower bound is the objective of a dual
+- **Every pruning bound records its rigour** (D17). A node's lower bound is the objective of a dual
   point of its relaxation, corrected for that point's measured dual residual, after
   [NeumaierShcherbina04]:
   - The residual `Aᵀz + q` and the dual objective `bᵀz` are computed with outward rounding (the
@@ -1638,7 +1648,8 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
   - Bounding the correction needs finite variable bounds, from the data or from presolve's bound
     tightening. A node with a variable that is still free uses the verified dual objective of a
     `Solved` outcome. That is accurate to the tolerance, not rigorous, and the bound says so
-    (below).
+    (below). Pruning on it is allowed, because free variables are common in practical models and
+    a search that could not prune them would rarely finish, but its rigour reaches the outcome.
 
   A node is infeasible only when its relaxation returns a verified certificate. A relaxation that
   ends `Stopped` is branched on, never pruned.
@@ -1647,9 +1658,18 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
   The reported gap is computed from `Bound` and the verified incumbent, and every outcome that
   carries a `Bound` carries its rigour, so a gap that is only as good as a tolerance is never
   reported as proven (D19).
-- **`Infeasible` carries `Exhausted`**, not a certificate: the node count and the reason each leaf
-  was closed. Every leaf was closed by a verified certificate or a safe bound, but the enumeration
-  itself is not checked again. The `Accuracy` of §5.4 does not apply, and the type says so.
+- **`Infeasible` carries `Exhausted`**, not a certificate: the node count, the reason each leaf was
+  closed, and a `Rigour`. It is `Safe` when every leaf was closed by a verified certificate or a
+  `Safe` bound, and `WithinTolerance` when any leaf was pruned on the free-variable fallback, so an
+  infeasibility that rests on a tolerance is never reported as proven (D19). The enumeration itself
+  is not checked again. The `Accuracy` of §5.4 does not apply, and the type says so.
+- **The search does not build its outcome.** `Nesterov.Verify` does, as for `Outcome` (§15.2):
+  `verifyMixed` takes the search log (each leaf with the certificate or bound that closed it, the
+  open nodes' bounds and the polished incumbent's claim), verifies the incumbent, and checks what is
+  cheap to check: that every leaf has a verified certificate or a bound no better than the
+  incumbent, and that each `Rigour` is the weakest of those it rests on. A front end with no solver
+  for a problem uses `unsolved :: StopReason -> MixedOutcome`, which gives `NoIncumbent` with the
+  bound `−∞`, `Safe` because it claims nothing.
 - **`Unbounded`** is reported for MILP and MIQP only, and only when the proof is exact. For rational
   data, an integer-feasible point and a ray of the relaxation prove that the mixed-integer problem
   is unbounded, because the integer hull has the relaxation's recession cone [Meyer74]. `Double`
@@ -1780,7 +1800,8 @@ disjunction :: [Model m ()] -> MixedModel m ()       -- each disjunct is a block
 implies     :: Expr m Identity 'Affine 'NonNeg -> Model m () -> MixedModel m ()  -- boolVar ⇒ block
 
 liftModel  :: Model m a -> MixedModel m a
-solveMixed :: MixedSettings -> (forall m. MixedModel m (Objective m, Query m a)) -> MixedModelOutcome a
+solveMixed :: MixedSettings -> (forall m. MixedModel m (Objective m, Query m a))
+           -> Result (MixedModelOutcome a)
 ```
 
 Integer constructs exist only in `MixedModel`, so a continuous model cannot acquire one by
@@ -1964,8 +1985,9 @@ through the convex core (D25) and get an `Outcome`.
 The layer of §6, adapted:
 
 - **Analysis** (§6.1) adds interval evaluation of the objective and constraints over the variable
-  bounds. It warns about atoms whose domain is not implied by the bounds, ranges of derivative
-  magnitudes at the start point, nonsmooth atoms and unbounded variables in nonconvex terms.
+  bounds. It warns about atoms whose domain is not implied by the bounds, boxes that reach a pole of
+  an atom, where interval bounds are infinite (§14.8), ranges of derivative magnitudes at the start
+  point, nonsmooth atoms and unbounded variables in nonconvex terms.
 - **Presolve** applies §6.2's reductions to linear rows and to variables that appear only linearly.
   Nonlinear rows are kept as they are, except for bound tightening, which the global solver uses
   (§14.8).
@@ -2100,8 +2122,13 @@ search.
 - **Safe bounds** (D17). Every variable is bounded, so the correction of [NeumaierShcherbina04]
   always applies to the relaxation's dual point, with the conic correction and outward rounding of
   §13.3. That includes the auxiliary variables that canonicalization adds for epigraphs: each gets
-  the bounds of the expression it stands for, by interval evaluation (§14.3), so the relaxation has
-  no free variable and every node bound is `Safe`.
+  the bounds of the expression it stands for, by interval evaluation (§14.3). Interval evaluation
+  can be unbounded on a bounded box, where the box reaches a pole of `log`, `1/x` or `tan`. Such a
+  node does not use the free-variable fallback of §13.3: its bound is `−∞`, unless outward-rounded
+  evaluation shows that the unbounded variable's column of the dual residual is exactly zero, in
+  which case the correction does not need its bound. The node is then branched, never pruned. So
+  every node bound is `Safe`, and a problem whose optimum is at a pole, such as `min log x` over
+  `[0, 1]`, ends with the bound `−∞` rather than an invented one.
 - **Incumbents**: the local NLP solver of §14.6 at selected nodes, with integers fixed. The
   heuristics of §13.5 run over the relaxation. Every incumbent is verified in the original space at
   the accuracy preset (§13.3).
@@ -2183,9 +2210,9 @@ categorical at large budgets: differential evolution. The rules are data, with r
 ```haskell
 data NLOutcome = Convex Outcome | Local LocalOutcome | Global MixedOutcome   -- by the rule that ran
 
-solveNonlinear :: NLSettings -> NonlinearProblem -> NLOutcome
-solveGlobal    :: GlobalSettings -> NonlinearProblem -> MixedOutcome
-minimizeLocal  :: NLSettings -> Nonlinear -> Vector Double -> LocalOutcome
+solveNonlinear :: NLSettings -> NonlinearProblem -> Result NLOutcome
+solveGlobal    :: GlobalSettings -> NonlinearProblem -> Result MixedOutcome
+minimizeLocal  :: NLSettings -> Nonlinear -> Vector Double -> Result LocalOutcome
 ```
 
 `planNonlinear` is pure and total, like `plan` (§11.3), with reasons. Rules, first match first:
@@ -2225,8 +2252,10 @@ fromDCP     :: Expr m f c g -> NExpr m f                       -- a convex expre
 nvalue     :: NExpr m f -> Query m (f Double)
 multiplier :: Multiplier m f -> Query m (Maybe (f Double))     -- Nothing under a global outcome
 
-solveNL      :: NLSettings     -> (forall m. NModel m (NObjective m, Query m a)) -> NLModelOutcome a
-solveGlobalM :: GlobalSettings -> (forall m. NModel m (NObjective m, Query m a)) -> MixedModelOutcome a
+solveNL      :: NLSettings     -> (forall m. NModel m (NObjective m, Query m a))
+             -> Result (NLModelOutcome a)
+solveGlobalM :: GlobalSettings -> (forall m. NModel m (NObjective m, Query m a))
+             -> Result (MixedModelOutcome a)
 ```
 
 - **`linear`'s own operators work here.** D10's reason for re-exporting them does not apply:
@@ -2242,7 +2271,7 @@ solveGlobalM :: GlobalSettings -> (forall m. NModel m (NObjective m, Query m a))
 - **The DC interface** of §14.7 is `Nesterov.DCP.DC`. Its `minimizeDC` and `(<=~)` take convex
   expressions on both sides of the difference (§15.13).
 - **Several objectives** are `paretoWeighted` and `paretoEpsilon` over a list of `Objective m`,
-  returning a list of `ModelOutcome`.
+  returning a list of `Result (ModelOutcome a)`.
 - `NLModelOutcome a` has the shape of `NLOutcome`: `ModelOutcome a`, a local outcome, or
   `MixedModelOutcome a`, according to the rule of §14.10 that ran. A model with `intVariable` takes
   rule 3. `a` exists under `Solved`, `LocallyOptimal`, `Optimal`, `Feasible` and `Unbounded`, and
@@ -2304,7 +2333,7 @@ problems read directly. MINLPLib distributes `.nl` files, so the global sets nee
 | # | Guarantee | Mechanism |
 | :--- | :--- | :--- |
 | 15.1 | Scaled and original quantities are never mixed; a solver's claim cannot be returned without being mapped back | A phantom `space` index on `Problem`, `Claim` and vectors; `backward` is the only function between spaces (§6.5) |
-| 15.2 | An `Outcome` is always verified | Its data constructors are in `Nesterov.Outcome.Internal`, imported only by `Nesterov.Verify`, whose `verify` is the only function that makes one (§6.6). Everyone else matches on unidirectional pattern synonyms exported from `Nesterov.Outcome`, which can read an outcome but not build one, so `Measures` taken from one outcome cannot be put into another. The same holds for `LocalOutcome` and `MixedOutcome` (§14.4, §13.3) (§2.6 rules 2, 4) |
+| 15.2 | An `Outcome` is always verified | Its data constructors are in `Nesterov.Outcome.Internal`, imported only by `Nesterov.Verify`, whose `verify` is the only function that makes one (§6.6). Everyone else matches on unidirectional pattern synonyms exported from `Nesterov.Outcome`, which can read an outcome but not build one, so `Measures` taken from one outcome cannot be put into another. The same holds for `LocalOutcome` and `MixedOutcome` (§14.4, §13.3), which `Nesterov.Verify` builds from a claim or a search log (`verifyMixed`, `unsolved`). The `Report` is not evidence and is not part of an outcome; front ends return it beside one, in a `Result` (§5.4) (§2.6 rules 2, 4) |
 | 15.3 | Dimensions agree inside the library | Phantom dimension tags introduced by one rank-2 function after validation (§4.1) |
 | 15.4 | Row and column indices are not confused, nor original and presolved indices | Newtypes per index space |
 | 15.5 | A `Problem` is well-formed | Parse, don't validate: `mkProblem` is the only constructor (§5.1) |
@@ -2536,9 +2565,9 @@ unpresolved problem, never a wrong `Solved`.
 A MIP solver's speed comes from decades of tuned presolve, cuts and heuristics, and its wrong answers
 come from invalid cuts and unsafe pruning, which return a plausible objective with no visible
 failure. *Mitigation:* after 0.1, so that it does not delay the continuous solvers; incumbents
-verified and polished, pruning only on safe bounds, and cuts never trusted for feasibility (§13.3);
-the brute-force tests of §13.9; exit conditions relative to HiGHS and Pajarito, not to the
-commercial solvers.
+verified and polished, pruning on bounds whose rigour reaches the outcome, so a result that rests
+on a tolerance says so, and cuts never trusted for feasibility (§13.3); the brute-force tests of
+§13.9; exit conditions relative to HiGHS and Pajarito, not to the commercial solvers.
 
 ### 19.8 Nonconvex optimization is three projects
 
@@ -2562,8 +2591,8 @@ matrices, and D-deferred-1 covers a foreign backend if it is missed.
 
 A relaxation whose coefficients were rounded the wrong way can cut off the global optimum, and
 nothing visible fails. *Mitigation:* relaxation coefficients and interval bounds are rounded outward
-(§14.8); node bounds are safe in the sense of D17; the exhaustive tests of §14.12; known optima
-checked in every campaign.
+(§14.8); the global solver's node bounds are always `Safe` (D17); the exhaustive tests of §14.12;
+known optima checked in every campaign.
 
 ### 19.11 Black-box methods are judged statistically
 
@@ -2595,7 +2624,7 @@ measures quality over many seeds against the references (§14.12).
 | D14 | Tolerances are presets with a reduced tier, not independent knobs | §6.6 |
 | D15 | The packages, split on dependency divergence | §2.1 |
 | D16 | Mixed-integer programming is in scope (2026-12-03): MILP, convex MIQP and mixed-integer conic, with SOS, semi-continuous variables and disjunctions, after release 0.1 | §13 |
-| D17 | A node is pruned only on a safe bound or a verified certificate; an incumbent is verified in the original space after polishing | §13.3 |
+| D17 | A node is pruned on a verified certificate or a bound whose rigour is recorded; the outcome's rigour is the weakest it rests on, and the global solver's bounds are always `Safe`; an incumbent is verified in the original space after polishing | §13.3, §14.8 |
 | D18 | Nonconvex optimization is in scope (2026-12-09), after release 0.2: local NLP, trust regions, nonlinear least squares, the convex–concave procedure, multi-objective scalarization, black-box methods with Bayesian optimization, spatial branch and bound, and MINLP | §14 |
 | D19 | Claims are graded: convex outcomes, `LocalOutcome`, `MixedOutcome` for global and mixed-integer search, `BlackBoxOutcome`; no outcome says more than its method proves | §1.1, §14.4 |
 | D20 | Derivatives come from automatic differentiation over the expression graph, not from differentiating Haskell functions; the term moves to `Nesterov.Expr`, and the modelling package is renamed `nesterov-model` | §2.1, §14.3 |

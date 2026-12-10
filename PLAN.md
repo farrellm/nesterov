@@ -237,12 +237,14 @@ rejects perturbed ones (§18).
 ### M2.2 The conic problem
 
 - `Problem` with the phantom `space` index (§15.1), `mkProblem` and `ProblemError`, the
-  infinite-bound rule with `infinityBound` and the returned replacements, cone-parameter validation,
-  the constant `t` row of `Box`, and the constructors `lp` and `qp` (§5.1).
+  infinite-bound rule with `infinityBound` and the returned replacements, for `Box` bounds and for
+  single-variable `NonNeg` rows on both sides, cone-parameter validation, the constant `t` row of
+  `Box`, and the constructors `lp` and `qp`, which write variable bounds as `Box` (§5.1).
 
 ### M2.3 Outcomes
 
-- `Claim`, `Solution`, the two certificates, `Measures`, `Outcome`, `StopReason`, `Report` (§5.4).
+- `Claim`, `Solution`, the two certificates, `Measures`, `Outcome`, `StopReason`, `Report`, and
+  `Result`, which carries the report beside the outcome (§5.4).
   The data constructors in `Nesterov.Outcome.Internal`; unidirectional pattern synonyms for reading
   exported from `Nesterov.Outcome` (§15.2); a should-not-compile fixture that builds an `Outcome`
   outside `Nesterov.Verify`.
@@ -794,8 +796,9 @@ worse than half of HiGHS's (§18).
 
 ### M13.1 The mixed problem
 
-- `MixedProblem`, `VarKind`, `Sos`, `mkMixedProblem` (§13.2); `MixedOutcome` and `Exhausted`
-  (§13.3). Types and validation only.
+- `MixedProblem`, `VarKind`, `Sos`, `mkMixedProblem` (§13.2); `MixedOutcome` and `Exhausted` with
+  its `Rigour` (§13.3), constructors in `Nesterov.Outcome.Internal`; `unsolved`. Types and
+  validation only.
 - [Meyer74] checked in M0.9's way before §13.3's `Unbounded` rule is cited in code (DESIGN §22.5).
 
 ### M13.2 The incumbent verifier
@@ -816,6 +819,10 @@ worse than half of HiGHS's (§18).
   variable bounds, computed with outward rounding; the conic correction (the dual moved into `K*`
   and slack bounds), used from M13.10 and M14; the fallback to a verified dual objective, marked
   `WithinTolerance`; `Bound` with its rigour (§13.3).
+- `verifyMixed` in `Nesterov.Verify`: the search log's checks of §13.3, with the rigour of `Bound`
+  and `Exhausted` as the weakest they rest on. Tests: a log with one leaf pruned on the fallback
+  gives `Infeasible` with `WithinTolerance`; a log with a leaf bound better than the incumbent is
+  rejected.
 - Property: never above the exact rational optimum of random bounded LPs, with the dual perturbed,
   including LPs built so that round-to-nearest evaluation of the bound would exceed the optimum.
 
@@ -829,7 +836,8 @@ worse than half of HiGHS's (§18).
 
 - `Nesterov.Mixed.Search`: nodes as bound changes plus a warm start, `step` as one node, best-bound
   selection with plunging, node-limit and time-limit stops, `Report` (§13.5).
-- Most-fractional branching as a placeholder; pruning on M13.3's bounds; incumbent polishing.
+- Most-fractional branching as a placeholder; pruning on M13.3's bounds, recording each bound's
+  rigour in the log; incumbent polishing; the outcome built by `verifyMixed`.
 - Tests: the brute-force property of §13.9 on random binary problems; node counts as goldens.
 
 ### M13.6 Integer presolve
@@ -1069,7 +1077,7 @@ points (§18).
 
 - `planNonlinear` with the rules of §14.10, including the DCP rule (D25); `NLOutcome`,
   `solveNonlinear`, `minimizeLocal`, `solveNL`; the golden table of plans. Rule 3 has no solver
-  until M22.4; until then it gives `Global (NoIncumbent …)` with the plan's reason, never a local
+  until M22.4; until then it gives `Global (unsolved …)` with the plan's reason, never a local
   outcome.
 
 ### M18.9 Multistart
@@ -1228,7 +1236,10 @@ optima bracketed by the moment bounds (§18).
 
 - `Nesterov.Global.Search` over §13's search: branching variable and point, pseudo-costs, safe
   bounds, incumbents by M18 at selected nodes; `solveGlobal`, `solveGlobalM`.
-- Tests: the brute-force property for nonconvex box QPs (§14.12); node counts as goldens.
+- A node whose auxiliary variable has an unbounded interval gets the bound `−∞` and is branched,
+  unless that column's dual residual is exactly zero (§14.8); no global bound is `WithinTolerance`.
+- Tests: the brute-force property for nonconvex box QPs (§14.12); node counts as goldens;
+  `min log x` over `[0, 1]` ends with the bound `−∞`, `Safe`.
 
 ### M22.5 Shor and moment bounds
 
