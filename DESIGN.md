@@ -1063,9 +1063,11 @@ one ordering for the whole solve, signs known in advance.
   Eliminating `Δz` from the rows of `NonNeg` (and `Box`) cones, whose `H` is diagonal, gives
   `Aₙᵀ H⁻¹ Aₙ`, an `n × n` block on `Δx`; the rows of `Zero` cones, whose `H` is zero, stay in a
   smaller quasidefinite system `[[Aₙᵀ H⁻¹ Aₙ + εI, A₀ᵀ], [A₀, −εI]]`. When every `NonNeg` row is a
-  bound on a single variable, `Aₙᵀ H⁻¹ Aₙ` is a diagonal `D`, and eliminating `Δx` as well gives the
-  classical LP normal equations `A₀ D⁻¹ A₀ᵀ` of size `m₀ × m₀`. The analysis compares the three
-  systems; an LP with equality rows, the common case, is not excluded.
+  bound on a single variable and every variable has at least one such bound (no free variables,
+  which would leave a zero in `D` and `ε⁻¹` in `D⁻¹`), `Aₙᵀ H⁻¹ Aₙ` is a positive diagonal `D`, and
+  eliminating `Δx` as well gives the classical LP normal equations `A₀ D⁻¹ A₀ᵀ` of size `m₀ × m₀`.
+  The analysis compares the three systems; an LP with equality rows, the common case, is not
+  excluded.
 - **Semidefinite cones** contribute dense blocks. A sparse aggregate pattern is decomposed
   chordally into smaller cones with equality constraints between overlaps, with clique merging
   [VA15, COSMO], and the dual is completed afterwards.
@@ -1280,15 +1282,17 @@ minimize  :: SmoothSettings -> Composite -> Vector Double -> SmoothOutcome
 withSession   :: Settings -> Problem -> (forall s. Session s -> ST s a) -> Either SetupError a
 withSessionIO :: Settings -> Problem -> (forall s. Session s -> IO a) -> IO (Either SetupError a)
 update        :: Session s -> Update -> ST s (Either UpdateError ())  -- q, b, bounds; values of P, A
+updateIO      :: Session s -> Update -> IO (Either UpdateError ())
 resolve       :: Session s -> ST s Outcome
 resolveIO     :: Session s -> Hooks -> IO Outcome                       -- deadline, cancel, log
 ```
 
-`withSessionIO` is for loops driven from outside, such as model predictive control: the session
-lives in `RealWorld` (`stToIO` lifts `update`), and `resolveIO` runs the `IO` driver with `Hooks`.
-The rank-2 `s` still keeps the handle from escaping. `update` changes values only, never the
-pattern or the number of rows, so the preallocated workspace (§1.4) and the dimension tags (§4.1)
-stay valid.
+`withSessionIO` is for loops driven from outside, such as model predictive control: `updateIO` and
+`resolveIO` are the `IO` forms of `update` and `resolve`, and `resolveIO` runs the `IO` driver with
+`Hooks`. `stToIO` cannot lift `update` here, because it needs `s ~ RealWorld` and `s` is rigid in
+the callback. The rank-2 `s` still keeps the handle from escaping. `update` changes values only,
+never the pattern or the number of rows, so the preallocated workspace (§1.4) and the dimension
+tags (§4.1) stay valid.
 
 `Settings` is a record with a default value and optics labels; its fields are the accuracy preset,
 limits, the memory budget, an optional solver choice, a random seed (D21), and per-solver settings
@@ -1398,7 +1402,7 @@ anySign :: (Foldable f) => f Double -> Maybe (Data f 'AnySign)  -- Nothing on Na
 nonNeg  :: (Foldable f) => f Double -> Maybe (Data f 'NonNeg)
 nonPos  :: (Foldable f) => f Double -> Maybe (Data f 'NonPos)
 lit     :: forall n. (KnownNat n) => Data Identity 'NonNeg          -- lit @2
-litR    :: forall n d. (KnownNat n, KnownNat d) => Data Identity 'NonNeg   -- litR @1 @2, a ratio
+litR    :: forall n d. (KnownNat n, KnownNat d, 1 <= d) => Data Identity 'NonNeg  -- litR @1 @2
 psd     :: (Shape f) => Data (Compose f f) g -> Maybe (PsdData f)   -- by Cholesky, for quadForm
 ```
 
@@ -1991,9 +1995,10 @@ and convexity is not known. Newton with a modified Cholesky factorization stays 
   cost, or by LSMR when matrix-free.
 - Geodesic acceleration [Transtrum12] as an option, for narrow curved valleys.
 - Robust losses by the correction of [Triggs00], which keeps the step a least-squares step. Its
-  square-root factor `1 + 2sρ''(s)/ρ'(s)` is negative where `ρ'' < 0` (Cauchy for `s > 1`, arctan
-  beyond its inflection), so there the correction drops the curvature term and scales the residual
-  and Jacobian by `√ρ'(s)` alone, as Ceres's corrector does.
+  square-root factor `1 + 2sρ''(s)/ρ'(s)` is negative where `2sρ''(s)/ρ'(s) < −1` (Cauchy for
+  `s > 1`, arctan for `s > 1/√3`; never for soft-ℓ₁, whose `ρ''` is negative everywhere). As in
+  Ceres's corrector, the test is `ρ''(s) ≤ 0`, not the sign of the factor: there the correction
+  drops the curvature term and scales the residual and Jacobian by `√ρ'(s)` alone.
 - Bounds by a projected trust-region step.
 - The nonlinear models (§14.11) recognize a sum of squared expressions, so a user does not choose
   this form by hand.
@@ -2483,7 +2488,7 @@ result layout of [CVXPYBench] is part of M12, so that results can be contributed
 M1 is the only strict prefix. After M2, the tracks M3→M4→M5, M6, M7, M8 and M9 are largely
 independent; PLAN.md gives the edges. M11's sessions and crossover follow M10. M13 needs M11 (the
 dual simplex) and M12; M14 needs M13, M5 and M9. M16 needs M7, M1.9–M1.11, M1.13, M8.2 and M10.6;
-M17 needs M9; M18 needs M16, M17, M1.13 and M8.5; M19 needs M9.12, M10 and M11, and its
+M17 needs M9 and M13.3; M18 needs M16, M17, M1.13 and M8.5; M19 needs M9.12, M10 and M11, and its
 convex–concave procedure also M16 and M17; M20 needs M7.10, M1.9 and M1.10. They are scheduled after
 M15 (D18), but none of them needs §13. M22 needs M13, M5, M17 and M18; M23 needs M22 and M14.
 
@@ -2999,5 +3004,5 @@ before any code cites them.
 The review of 2026-12-10 (issues #1 and #2) added, also from memory: [Meyer74], [DuffReid83],
 [MA57], [GloptiPoly3], [TSSOS], [Andrei08] and [DIMACS1]; the DCCP row of §22.3, whose licence is
 as the issue reported it; and the rows of §14.12 and §17.2 that cite them. [Meyer74] is checked
-in PLAN M0.9's way before M13 cites it, [DuffReid83] and [MA57] before M1.13, and the rest in
-M16.1.
+in PLAN M0.9's way before M13 cites it, [DuffReid83] and [MA57] before M1.13, [MGH81] and
+[Andrei08] before M7.1, and the rest in M16.1.

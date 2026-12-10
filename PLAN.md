@@ -39,10 +39,10 @@ M15 ─┬─> M16 ─┬─> M18 ─┐                 (M16 and M17 each feed 
 - **M14** needs M13, M5's cones and M9's modelling language.
 - **M16–M20** (nonconvex, local and black box) start after release 0.2 (D18). That is a choice of
   order, not a dependency. M16 needs M7, M1.9–M1.11 and M1.13, M8.2 (M16.5) and M10.6 (M16.4); M17
-  needs M9; M18 needs M16, M17, M1.13 and M8.5 (M18.7); M19 needs M9.12, M10 and M11, and M19.2 also
-  needs M16.2's `LocallyOptimal` and M17.1–M17.3's derivatives, so it follows M16 and M17 (M19.3
-  and M19.4 do not); M20 needs M7.10, M1.9 and M1.10. Of these, M16, M17 and M20 can proceed in
-  parallel, and M19.3–M19.5 with them.
+  needs M9 and M13.3 (M17.2); M18 needs M16, M17, M1.13 and M8.5 (M18.7); M19 needs M9.12, M10 and
+  M11, and M19.2 also needs M16.2's `LocallyOptimal` and M17.1–M17.3's derivatives, so it follows
+  M16 and M17 (M19.3 and M19.4 do not); M20 needs M7.10, M1.9 and M1.10. Of these, M16, M17 and M20
+  can proceed in parallel, and M19.3–M19.5 with them.
 - **M22** (global) needs M13's search, M5's semidefinite cone, M17 and M18. **M23** needs M22 and
   M14.
 
@@ -216,6 +216,7 @@ Exit: §16.1 passes; the numeric LDLᵀ is within 2× of QDLDL on the benchmark 
   including KKT matrices with a zero `(2,2)` block under orderings that put a constraint row first;
   solves to a backward-error tolerance.
 - Not on M3's path; needed by M16.2 and M18.
+- [DuffReid83] and [MA57] checked in M0.9's way before the module header cites them (DESIGN §22.5).
 - *(may split)* the factorization and inertia first; the reserve and in-place refactorization
   second.
 
@@ -527,7 +528,8 @@ and `10⁴`, solved to gradient tolerance (§18).
 
 - The state machine of §9.1; backtracking and the exact search for quadratics; a suite of test
   functions with known minimizers, shared by every later step: [MGH81]'s unconstrained problems and
-  [Andrei08]'s scalable functions, written as Haskell oracles from the papers.
+  [Andrei08]'s scalable functions, written as Haskell oracles from the papers. Before they are
+  cited, [MGH81] and [Andrei08] are checked in M0.9's way (DESIGN §22.5).
 
 ### M7.2 Moré–Thuente
 
@@ -696,8 +698,8 @@ set (§18).
 
 ### M10.5 Sessions
 
-- `withSession`, `withSessionIO`, `update`, `resolve`, `resolveIO` across the interior-point, ADMM
-  and splitting solvers (§11.4); `update` keeps dimensions and patterns.
+- `withSession`, `withSessionIO`, `update`, `updateIO`, `resolve`, `resolveIO` across the
+  interior-point, ADMM and splitting solvers (§11.4); `update` keeps dimensions and patterns.
 
 ### M10.6 The oracle form
 
@@ -794,6 +796,7 @@ worse than half of HiGHS's (§18).
 
 - `MixedProblem`, `VarKind`, `Sos`, `mkMixedProblem` (§13.2); `MixedOutcome` and `Exhausted`
   (§13.3). Types and validation only.
+- [Meyer74] checked in M0.9's way before §13.3's `Unbounded` rule is cited in code (DESIGN §22.5).
 
 ### M13.2 The incumbent verifier
 
@@ -933,8 +936,8 @@ StRD nonlinear regression problem from both starts with at least as many correct
 
 - M0.9's procedure for everything §22.5 lists as added on 2026-12-09 or 2026-12-10: the "Nonconvex
   optimization" entries of §22.2, the software rows of §22.3 from Ipopt to DCCP, the terms of
-  §14.12's sets and of §17.2's [MGH81], [Andrei08] and [DIMACS1] rows, and the statements of §3.8
-  about other systems. Correct and mark them.
+  §14.12's sets and of §17.2's [DIMACS1] row, and the statements of §3.8 about other systems.
+  Correct and mark them.
 - Decide the CUTE subset's source (§14.12's format notes): a pinned one-time `.nl` translation of
   [VanderbeiAMPL], if its terms allow it, or [CUTEst]'s SIF problems with a SIF reader in M17.6.
 - No code.
@@ -965,8 +968,8 @@ StRD nonlinear regression problem from both starts with at least as many correct
 ### M16.6 Robust losses and geodesic acceleration
 
 - Huber, Cauchy, soft-ℓ₁ and arctan losses with the correction of [Triggs00], falling back to
-  `√ρ'` scaling where `ρ'' < 0` makes the correction's square root negative (§14.6); a test on
-  outliers in that region; geodesic acceleration [Transtrum12] as an option.
+  `√ρ'` scaling where `ρ'' ≤ 0`, as Ceres does (§14.6); a test on outliers where the correction's
+  square root would be negative; geodesic acceleration [Transtrum12] as an option.
 
 ### M16.7 Campaign
 
