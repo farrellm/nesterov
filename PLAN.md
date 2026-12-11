@@ -351,8 +351,8 @@ returns a verified certificate (§18).
 
 - Netlib and Maros–Mészáros known-answer tests in the nightly job; a first set of corpus cases with
   iteration goldens in CI.
-- [MeszarosLP]'s `kennington`, `stochlp` and `misc` sets and QPLIB's continuous convex QPs in
-  `bench/PINS` (§17.2), each subset fixed before measurement, and added to the nightly job.
+- Netlib's Kennington LPs, [MeszarosLP]'s `stochlp` and `misc` sets and QPLIB's continuous convex
+  QPs in `bench/PINS` (§17.2), each subset fixed before measurement, and added to the nightly job.
 - The campaign against Clarabel; results and the per-problem failures recorded in §17.1.
 
 ### M3.8 Dense columns and normal equations
@@ -462,9 +462,10 @@ Clarabel solves within the time limit, fixed and pinned in M5.3 and M5.5 (§18).
 ### M5.5 SDPA
 
 - `Nesterov.IO.Sdpa`: the sparse format, through `sdp`. SDPLIB in `bench/PINS`; the subset fixed.
-- The weakly infeasible SDPs of [LiuPataki18] in `bench/PINS`, if M0.9 found them published as
-  files, otherwise written from the paper as corpus cases: each ends `Stopped (Stalled …)` (§5.4),
-  never `Solved` or a certificate.
+- The infeasible and weakly infeasible SDPs of [LiuPataki18] in `bench/PINS`, read from the
+  authors' SeDuMi files by a small converter in `nesterov-bench`: each weakly infeasible instance
+  ends `Stopped (Stalled …)` (§5.4), never `Solved` or a certificate; each strongly infeasible one
+  ends with a verified certificate or `Stalled`, never `Solved`.
 
 ### M5.6 Chordal decomposition
 
@@ -683,8 +684,9 @@ Exit: each beats the general solver on its structure in the benchmarks (§18).
 
 - For each of M8.1–M8.5, a benchmark against the interior-point method on its structure, with the
   crossover sizes recorded for M10.4.
-- The [OQP] sequences in `bench/PINS`, solved in order with warm starts by M8.5, against the
-  interior-point method and OSQP; M10.5 reruns them through sessions.
+- [OSQPBench]'s parametric control (MPC) problems, solved in sequence with warm starts by M8.5,
+  against the interior-point method and OSQP; M10.5 reruns them through sessions. (The Online QP
+  Benchmark Collection was meant for this, but it is no longer served; §22.5.)
 
 ---
 
