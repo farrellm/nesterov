@@ -204,7 +204,7 @@ A root `cabal.project` lists seven packages, each in a directory of its own name
 | `nesterov-model` | `Nesterov.DCP.*`: the typed modelling language over `Nesterov.Expr` (§12); `Nesterov.Model.Nonlinear.*`: nonlinear models (§14.11) | `nesterov`, `linear` |
 | `nesterov-io` | `Nesterov.IO.*`: MPS, QPS, CBF and SDPA readers and writers, with integrality (§13.8); the AMPL `.nl` reader (§14.12) | `nesterov`, `bytestring` |
 | `nesterov-blackbox` | `Nesterov.BlackBox.*`: ask/tell methods, derivative-free methods, CMA-ES, differential evolution, Bayesian optimization (§14.9) | `nesterov`, `async` |
-| `nesterov-bench` | The benchmark harness and its executables (§17). Not published. | all of the above, `aeson` |
+| `nesterov-bench` | The benchmark harness and its executables (§17), with the converters of §17.2 (SeDuMi `.mat`, DIMACS, MATPOWER, LIBSVM). Not published. | all of the above, `aeson`, `zlib` |
 
 **Why split there.** The trigger is dependency divergence, as in canopy (its §2.1). `linear` brings
 `lens` and its tree, which a user of the solvers should not pay for. The kernels have a second
@@ -309,11 +309,20 @@ By module name, across packages:
    `Nesterov.Solver.NLP.**` (SQP drives the dual active set of §10.1 for its subproblems, and
    Levenberg–Marquardt the least squares of §10.3 for its steps, §14.6), `Test.**` and `Bench.**`.
    Shared machinery lives in `Nesterov.Cone.**`, `Nesterov.KKT.**` and `Nesterov.Solver.Common.**`.
+   The projections onto simplices and norm balls of §10.7 are shared machinery, in
+   `Nesterov.Solver.Common.Projection`, because the proximal operators of §9.4 use them. The
+   least-squares solvers of §10.3 and the structured regressions of §10.4 are one solver namespace,
+   `Nesterov.Solver.LeastSquares.**`, because nonnegative least squares solves its passive-set
+   subproblems through §10.3.
    The local nonlinear solvers are `Nesterov.Solver.NLP.**`, so rules 2 and 3 apply to them
    unchanged.
 4. **`Nesterov.Verify` imports no solver, presolve or scaling module.** It is independent of what it
-   checks. It is the only importer of `Nesterov.Outcome.Internal`, which holds the outcome types'
-   data constructors (§15.2).
+   checks. `Nesterov.Outcome.Internal`, which holds the outcome types' data constructors (§15.2), is
+   imported only by `Nesterov.Verify`, which builds outcomes, and by `Nesterov.Outcome`, which
+   defines the read-only pattern synonyms over those constructors; a pattern synonym can be defined
+   only where the constructors are in scope. `Nesterov.Outcome` exports the synonyms and no
+   constructor, and a should-not-compile fixture checks that nothing imported from it builds an
+   outcome.
 5. **`Nesterov.DCP.Internal.**` is private to `Nesterov.DCP.**`.** It holds the unchecked
    constructors of the typed expressions, which are the modelling language's trusted kernel
    (§12.2). The untyped term they wrap is `Nesterov.Expr` in `nesterov`, with its value-level
@@ -450,7 +459,7 @@ solver" for a problem class. Parametrized problems that follow DPP are canonical
 re-solved quickly [DPP].
 
 **Taken:** the DCP ruleset and atom library (§12.3); canonicalization by graph implementations
-(§12.6); DPP, here guaranteed by construction (§12.7); solver capability as data (§11.2). **Not
+(§12.6); DPP, checked once at `compile` (§12.7, D29); solver capability as data (§11.2). **Not
 taken:** the runtime-only analysis. §12 moves it into types and keeps a runtime check as the
 fallback.
 
@@ -727,8 +736,13 @@ D-deferred-3.
 ### 4.4 Dense kernels
 
 For semidefinite cones and small dense problems: Cholesky, LDLᵀ with Bunch–Kaufman pivoting, QR by
-Householder reflections, and the symmetric eigendecomposition (tridiagonalization, then implicit QL)
-[GVL]. These are written for matrices of dimension up to a few hundred. LAPACK for larger ones is
+Householder reflections, the symmetric eigendecomposition (tridiagonalization, then implicit QL)
+[GVL], and the singular value decomposition of a general square matrix by one-sided Jacobi [GVL
+§8.6]. The SVD is needed directly: the Nesterov–Todd scaling of a `Psd` block (§7.2) takes the SVD
+of `L₂ᵀL₁`, and forming `L₁ᵀL₂L₂ᵀL₁` for the eigendecomposition instead would square its condition
+number, which grows like `μ⁻¹` near the boundary of the cone; `sigmaMax` and `nuclearNorm` (§12.3)
+also need singular values. One-sided Jacobi computes small singular values to high relative
+accuracy. These are written for matrices of dimension up to a few hundred. LAPACK for larger ones is
 part of D-deferred-1.
 
 ### 4.5 Krylov methods
@@ -762,6 +776,12 @@ data Problem = Problem
   , b     :: Vector Double
   , cones :: [Cone]          -- dimensions sum to the rows of a
   , replacements :: [Replacement]   -- what the infinite-bound rule changed (below)
+  , structure :: Structure          -- what the builder knows and the data no longer shows (below)
+  }
+
+data Structure = Structure
+  { leastSquares :: Maybe LeastSquares   -- P = DᵀD and q = −Dᵀy + c, from (D, y) kept unmultiplied
+  , lasso        :: Maybe Lasso          -- an ℓ₁ or elastic-net term, by its epigraph columns
   }
 
 mkProblem :: ProblemData -> Either ProblemError (Problem, [Replacement])
@@ -794,6 +814,18 @@ problem's `replacements` field, which the transformations of §6.5 carry through
 analysis (§6.1) reports them and the `Report` returned with every outcome lists them (§5.4), because
 the outcome is about the problem as replaced; both read them from the `Problem` they are given.
 Setting `infinityBound` to `∞` turns the rule off. After `mkProblem`, no solver re-validates.
+
+**Structure.** Multiplying out `P = DᵀD` and `q = −Dᵀy` squares `D`'s condition number and loses
+`(D, y)`, which the solvers of §10.3 and §10.4 need: QR, the augmented system, LSMR, Lawson–Hanson
+and coordinate descent all work on `D`. So a builder that knows the objective is
+`½‖Dx − y‖₂² + cᵀx`, the modelling language (§12.6) or the `lsq` constructor below, passes `D`, `y`
+and `c` in `ProblemData`, and `mkProblem` forms `P` and `q` from them, so the two cannot disagree.
+`Structure` is a hint, never needed for correctness: every solver can ignore it and use `P` and `q`.
+The transformations of §6.5 carry it when they map it exactly (scaling multiplies `D`'s columns and
+rows; presolve's column removals delete columns of `D`) and drop it otherwise, so it is never
+wrong; the analysis reports a drop. A problem built without it is classified from `P` alone and
+gets no least-squares solver.
+
 Convexity of `P` is not decidable cheaply and is not assumed: the factorization's sign check detects
 an indefinite `P` and the outcome says so (`NotConvex`, §5.4).
 
@@ -801,46 +833,64 @@ Convenience constructors build (P) from the common forms. They are the only plac
 exist.
 
 - `lp`: `min cᵀx, Ax = b, l ≤ x ≤ u`.
-- `qp`: `min ½xᵀPx + qᵀx, l ≤ Ax ≤ u`, OSQP's form, as one `Box` block.
+- `qp`: `min ½xᵀPx + qᵀx, l ≤ Ax ≤ u`, OSQP's form, as one `Box` block whose rows are those of
+  `−A` with `b = 0`, so that each row reads `−aᵢ·x + sᵢ = 0`, `sᵢ = aᵢ·x ∈ [lᵢ, uᵢ]`.
 - `socp`: `min cᵀx, Ax = b, ‖Gᵢx + hᵢ‖₂ ≤ fᵢᵀx + dᵢ` [BV §4.4.2], as one `SecondOrder` block per
   constraint.
+- `lsq`: `min ½‖Dx − y‖₂² + cᵀx` subject to (P)'s constraints, with `D` and `y` kept in
+  `structure` (above).
 - `sdp`: SDPA's standard form, `min cᵀx, Σᵢ xᵢFᵢ − F₀ ⪰ 0` with block-diagonal `Fᵢ`, as one `Psd`
   block per diagonal block, and one `NonNeg` block for SDPA's diagonal (linear) blocks.
 
 `lp` and the MPS and QPS readers write variable bounds as `Box` rows, never as one `NonNeg` row per
-bound.
+bound, and write them as `qp` does: coefficient `−1`, right-hand side `0`, so that the slack is the
+variable itself.
 
 **Bound rows.** A *bound row* is a row of `A` with one nonzero `a` on one variable `x` that is
-either a `NonNeg` row or a row of a `Box` block other than its `t` row. It bounds `x` alone: a
-`NonNeg` row on one side, a `Box` row `l ≤ a·x ≤ u` on one or both. Four parts of the library
-recover variable bounds `l ≤ x ≤ u` from them: the dualizer (§6.3), the LP normal equations (§7.3),
-the bounded variables of the dual simplex (§10.5) and network recognition (§10.8). All four use one
-function, `variableBounds :: Problem -> (Vector Double, Vector Double, RowPartition)`, which
-intersects the bound rows on each variable (dividing by `a`, and swapping the sides when `a < 0`),
-and reports which rows it consumed and which remain. A quotient `b/a` is rounded when `a` is not a
-power of two. The rows themselves are not changed: the verifier checks them in the original space,
-so the rounding costs accuracy, not correctness. `lp` writes `a = 1`, and its bounds are recovered
-exactly.
+either a `NonNeg` row or a row of a `Box` block other than its `t` row. It bounds `x` alone. In
+(P) the row reads `a·x + s = b`, so the slack is `s = b − a·x`: a `NonNeg` row (`s ≥ 0`) says
+`a·x ≤ b`, on one side, and a `Box` row (`lᵢ ≤ s ≤ uᵢ`) says `b − uᵢ ≤ a·x ≤ b − lᵢ`, on one or
+both. Four parts of the library recover variable bounds `l ≤ x ≤ u` from them: the dualizer (§6.3),
+the LP normal equations (§7.3), the bounded variables of the dual simplex (§10.5) and network
+recognition (§10.8). All four use one function,
+`variableBounds :: Problem -> (Vector Double, Vector Double, RowPartition)`, which intersects the
+bound rows on each variable, `x ≤ b/a` for a `NonNeg` row and `(b − uᵢ)/a ≤ x ≤ (b − lᵢ)/a` for a
+`Box` row, swapping the sides when `a < 0`, and reports which rows it consumed and which remain. A
+quotient is rounded when `a` is not a power of two. The rows themselves are not changed: the
+verifier checks them in the original space, so the rounding costs accuracy, not correctness. `lp`
+writes `a = −1` and `b = 0`, so `x = s ∈ [lᵢ, uᵢ]`, and its bounds are recovered exactly. A test
+fixes the signs: `lp` with `x ≥ 0` and a `Box` row built by hand with `a = +1` give the bounds
+`[0, ∞)` and `(−∞, 0]`.
 
 ### 5.2 The oracle form
 
 ```haskell
 data Smooth = Smooth
   { dim       :: Int
-  , valueGrad :: forall s. MVec s -> MVec s -> ST s Double   -- x, gradient out; returns f(x)
-  , hessian   :: Maybe HessianOracle                         -- explicit, or Hessian-vector products
+  , value     :: forall s. MVec s -> ST s (Eval Double)           -- f(x), for line-search trials
+  , valueGrad :: forall s. MVec s -> MVec s -> ST s (Eval Double) -- x, gradient out; returns f(x)
+  , hessian   :: Maybe HessianOracle             -- explicit, or Hessian-vector products
   }
+
+data Eval a = Ok a | OutOfDomain    -- outside the function's domain: a failed trial, never a NaN
 
 data Composite = Composite { smooth :: Smooth, simple :: Simple }
 ```
 
 `minimize f(x) + g(x)`, with `f` smooth and convex and `g` a `Simple` term: nothing, a box, or a
 function with a known proximal operator (§9.4). The oracle writes into the caller's buffer, so that
-a line search evaluating it twenty times allocates nothing.
+a line search evaluating it twenty times allocates nothing. An oracle reports a point outside its
+domain as `OutOfDomain`, and the line searches treat it as a failed trial (§14.3). A user's oracle
+that returns or writes a non-finite value instead is caught by the one-pass check at the oracle's
+exit (§4.6 rule 5) and read as `OutOfDomain`, so a NaN never enters an iterate.
 
 `Smooth` is the unconstrained case of `Nonlinear` (§14.2), which adds constraint functions, the
 sparsity of their Jacobian and of the Hessian of the Lagrangian, and declares which derivatives
-exist. The methods of §9 accept a nonconvex `f`: their claims are then local (§14.4).
+exist. The methods of §9 accept a nonconvex `f`, and convexity of an oracle cannot be checked
+(§21.6), so their claims are always local: `minimize` returns a `LocalOutcome` (§14.4), built by
+`Nesterov.Verify` from the first-order condition of `f + g`, which for a convex `f` the user may
+read as global. There is no separate `SmoothOutcome`. `LocalOutcome` and its first-order test for
+`f + g` come with the oracle form (PLAN M2.8, M7); M16 adds constraints and the second-order test.
 
 ### 5.3 Cones
 
@@ -881,6 +931,19 @@ uses that:
 - ADMM projects `v` by clamping to `[l, u]` (§8.1);
 - scaling leaves the `t` row's factor at `1`, gives each row of `v` its own factor, and scales `l`
   and `u` with it (§6.4).
+
+**The `t` row's dual.** The `t` row has no entries in `A`, so its multiplier `z_t` never enters
+`Aᵀz`, and a solver that works on `v` alone (ADMM, PDHG, the simplex methods) never computes it. It
+is not free: `(z_t, z_v) ∈ (Box l u)*` says `z_t ≥ Σ_{uᵢ<∞} uᵢ z⁻_{v,i} − Σ_{lᵢ>−∞} lᵢ z⁺_{v,i}`,
+with `z⁺ = max(z, 0)` and `z⁻ = max(−z, 0)`, and the gap, through `b_t = 1`, needs equality at an
+optimum. `Nesterov.Cone.Box.completeDual` sets `z_t` to that right-hand side, and every solver that
+drops the `t` row calls it before it returns a `Claim`, for points and for primal certificates
+(before normalizing `bᵀz = −1`, which `z_t` enters), and for each candidate of a polished claim.
+Their `s_t` is `1` for a point and `0` for a dual certificate. A term whose bound is infinite is
+left out, never evaluated as `0 · ∞` or `z · ∞`: a multiplier `z_{v,i} > 0` on a side with
+`lᵢ = −∞` (or `< 0` with `uᵢ = +∞`), which ADMM's polishing can produce, puts `z` outside `K*`
+whatever `z_t` is, and the verifier's `dist(z, K*)` reports it. A test fixes that a `qp` with
+`l = 1, u = 2` solved by ADMM passes the gap check.
 
 Projections onto the exponential and power cones have no closed form; they are computed by a
 safeguarded Newton iteration on one scalar, to machine precision [SCS16, Parikh14].
@@ -974,21 +1037,40 @@ for `z ∈ K*`, so the dual is never smaller in that case. The dualizer therefor
 cones** on both sides before it compares. A variable cone is a block whose rows are a signed
 identity on distinct variables, a cone constraint directly on `x`, or a bound row of §5.1. Bound
 rows include the `Box` rows that `lp` and the MPS and QPS readers write for every bounded variable.
-§5.3 has no constructor for the dual of a `Box`, so the dualizer first splits each `Box` bound row
-into its finite sides, `a·x ≥ l` and `a·x ≤ u`, as one-row `NonNeg` variable cones. A `Box` row on
-more than one variable has no such split, and a problem with one is not dualized.
+§5.3 has no constructor for the dual of a `Box`, so the dualizer first splits each `Box` bound row,
+`a·x + s = b` with `s ∈ [lᵢ, uᵢ]`, into its finite sides, `a·x ≤ b − lᵢ` and `a·x ≥ b − uᵢ` (§5.1),
+as one-row `NonNeg` variable cones. A row of a `Box` block other than its `t` row that is not a
+bound row has no such split, and a problem with one is not dualized. That is a row on more than one
+variable, or a row with no nonzero at all, which presolve removes (§6.2) but which remains when
+presolve is off (§11.3).
 
-The dual's variables are the multipliers `z`, one per row. Choose one variable-cone row per
-variable that has one. Their multipliers `z_x` appear in the dual's equality `Aᵀz + q = 0` through
-a diagonal block `D_x`, so they are eliminated: `z_x = −D_x⁻¹(A₀ᵀz₀ + q + Eᵀz_e)`, with `z₀` the
-multipliers of the rows that are not variable cones and `z_e` those of any second bound on a
-variable. Their constraint `z_x ∈ K_x*` becomes one cone row per such variable on `(z₀, z_e)`, and
-`z_e` keeps its own sign constraint. The dual then has `m₀` variables plus one per variable bounded
-on both sides, instead of one per row of the primal. The comparison can
-therefore favour the dual in the case it helps: many variables constrained directly by cones and
-few other rows, which is the standard form `Ax = b, x ∈ K`. Tests fix that the dualizer is never
-chosen for a problem with `m ≫ n` and no variable cones, and that it is chosen for a standard-form
-LP with `n ≫ m` whether it was built by `lp`, with `Box` bound rows, or written with `NonNeg` rows.
+The dual's variables are the multipliers `z`, one per row. Variable cones are chosen as whole blocks
+on disjoint sets of variables: a one-row cone covers its one variable, and a `SecondOrder` block
+that is a signed identity on `k` distinct variables covers all `k` at once. A block whose variables
+overlap one already covered is not chosen and stays an ordinary block, its coordinates coupled in
+its own cone; a `SecondOrder` block is never split row by row, because its coordinates have no
+separate sign constraints. Let `c` be the covered variables and `f` the rest. The multipliers `z_x`
+of the chosen blocks appear in rows `c` of the dual's equality `Aᵀz + q = 0` through a block `D_x`
+that is invertible on `c` (a signed identity, or the bound rows' coefficients), so they are
+eliminated: `z_x = −D_x⁻¹(A_{0,c}ᵀz₀ + q_c + E_cᵀz_e)`, with `z₀` the multipliers of the rows that
+are not chosen variable cones and `z_e` those of any second bound on a variable. Their constraint
+`z_x ∈ K_x*` becomes, block by block, the same cone on an affine function of `(z₀, z_e)`: one row
+per one-row cone, one `SecondOrder` block per `SecondOrder` cone. `z_e` keeps its own sign
+constraint. The rows `f` of the equality, `A_{0,f}ᵀz₀ + q_f = 0`, belong to variables with no
+variable cone (free variables, or bounded only by `Box` sides at `±∞`, which split into nothing);
+they are not eliminated and stay in the dual as one `Zero` block. The dual objective's term
+`−b_xᵀz_x` becomes a linear term in `(z₀, z_e)` plus the constant `b_xᵀD_x⁻¹q_c`, which is nonzero
+whenever a bound is; the transformation's `Inverse` (§6.5) carries the constant, so objective values
+and the gap are those of the original. The dual then has `m₀` variables plus one per variable
+bounded on both sides, and `|f|` equality rows, instead of one variable per row of the primal. The
+comparison can therefore favour the dual in the case it helps: many variables constrained directly
+by cones and few other rows, which is the standard form `Ax = b, x ∈ K`. Tests fix that the dualizer
+is never chosen for a problem with `m ≫ n` and no variable cones, and that it is chosen for a
+standard-form LP with `n ≫ m` whether it was built by `lp`, with `Box` bound rows, or written with
+`NonNeg` rows. Property tests on random LPs and SOCPs with free variables, with `SecondOrder`
+variable cones that share a variable with a bound row, and with nonzero bounds require `backward` of
+the dual's exact solution to be an exact solution of the primal, with the same objective value
+(§16.2).
 
 ### 6.4 Scaling
 
@@ -1030,9 +1112,35 @@ All solvers answer to the same tests, evaluated in the original space:
 dist(s, K) ≤ ε_abs + ε_rel·‖s‖∞        dist(z, K*) ≤ ε_abs + ε_rel·‖z‖∞
 ```
 
-A primal infeasibility certificate `z`, normalized so that `bᵀz = −1`, must satisfy
-`‖Aᵀz‖∞ ≤ ε_inf` and `dist(z, K*) ≤ ε_inf`. A dual infeasibility certificate `x`, normalized so that
-`qᵀx = −1`, must satisfy `‖Px‖∞ ≤ ε_inf` and `dist(−Ax, K) ≤ ε_inf`.
+Certificates are tested relative to the magnitudes of the terms they cancel, entry by entry and
+block by block, with `ε_inf` the preset's `ε`. A primal infeasibility certificate `z` must satisfy
+
+```
+|(Aᵀz)ⱼ| ≤ ε_inf · (|A|ᵀ|z|)ⱼ   for every column j
+dist(z_b, K_b*) ≤ ε_inf · ‖z_b‖∞   for every cone block b
+−bᵀz > ε_inf · |b|ᵀ|z|
+```
+
+and a dual infeasibility certificate `x` must satisfy
+
+```
+|(Px)ᵢ| ≤ ε_inf · (|P||x|)ᵢ   for every row i
+dist((−Ax)_b, K_b) ≤ ε_inf · ‖(|A||x|)_b‖∞   for every cone block b
+−qᵀx > ε_inf · |q|ᵀ|x|
+```
+
+where `|·|` is taken entrywise. It is reported normalized, `bᵀz = −1` or `qᵀx = −1`. Absolute
+thresholds after that normalization would not do: with `bᵀz = −1`, `Aᵀz` carries the units of
+`A/b`, so scaling one column of `A` by `2⁴⁰` puts a rounding error of `10⁻⁴` into `Aᵀz` that no
+`Double` vector avoids, and scaling `b` by `2⁻⁴⁰` inflates `dist(z, K*)` by `2⁴⁰`. The tests above
+are unchanged by scaling rows (with their cone block), columns, `b`, `q` or `P` by positive
+factors, so the metamorphic test of §16.2 can pass in floating point. Like MOSEK's and Primal's
+(§3.6 item 3, §3.7 item 4), they measure a certificate against the data it combines. The first
+test of each kind has a backward-error reading: there is a perturbation
+of `A` (or `P`) by at most `ε_inf` relative in each entry for which `z` (or `x`) is exactly in the
+null space, and the last says the separation `bᵀz < 0` is larger than the rounding in computing it.
+The left sides are computed with compensated summation, so their own rounding is far below
+`ε_inf` at every preset.
 
 - **Tolerances are a preset, not five knobs** (§3.6 item 2): `High` (`ε = 10⁻⁸`, the default),
   `Medium` (`10⁻⁶`), `Low` (`10⁻⁴`), or `Custom`. Each preset has a **reduced** tier (for `High`,
@@ -1173,6 +1281,9 @@ since `t = 1`, §5.3), and a dual update.
 - **Indirect variant:** conjugate gradients on `P + σI + ρAᵀA`, warm-started, when the
   factorization does not fit.
 - **Infeasibility** from the differences of successive iterates [Banjac19], normalized as in §6.6.
+- **The `t` rows of `Box` blocks** are stripped internally, since they have a zero primal residual
+  and ADMM would leave their multipliers at zero; `(s_t, z_t)` is restored on every claim and
+  certificate by `completeDual` (§5.3).
 - **Polishing:** guess the active constraints from the dual signs, and solve the
   equality-constrained QP on them with refinement. The solver does not judge the result, because it
   cannot see the original space (§2.6 rule 2). Its `Claim` carries both the ADMM iterate and the
@@ -1199,7 +1310,8 @@ For linear programs (and, as an extension, QPs) too large to factor: matrix-free
 enhancements in PDLP [PDLP, PDLP25]: diagonal preconditioning, adaptive step sizes, a primal weight
 balancing the two residuals, adaptive restarts, and infeasibility detection from the iterates. The
 restarted Halpern variant with reflection [cuPDLPx] replaces the averaging scheme. Feasibility
-polishing gives a feasible point early when optimality at `Low` accuracy is enough.
+polishing gives a feasible point early when optimality at `Low` accuracy is enough. As in ADMM, the
+`t` rows of `Box` blocks are stripped, and `z_t` is restored by `completeDual` (§5.3).
 
 It is implemented last among the three and is never a default on problems that can be factored
 (§3.4).
@@ -1269,7 +1381,9 @@ recognizing the structure (§11.1); none is needed for correctness.
 
 The simplex (10.5) is the largest item in the library after the interior-point method and is
 scheduled late (§18). It is in scope because basic solutions, exact warm starts and the
-reoptimization that mixed-integer programming needs (§13) all depend on it.
+reoptimization that mixed-integer programming needs (§13) all depend on it. It takes `Box` rows as
+bounded rows or, through `variableBounds`, bounded variables, so it has no `t` row; its claims get
+`z_t` from `completeDual` (§5.3), and so do the network simplex's (10.8).
 
 The network simplex (10.8) was added on 2026-12-09 (D26). Network structure is common in models that
 users write, and on it a basis is a spanning tree, so a pivot costs a tree update, not an LU update.
@@ -1290,8 +1404,8 @@ From the analysis (§6.1) and the cones:
 
 - the **class**: LP, QP, SOCP, SDP, exponential/power, mixed, in the lattice of §11.2;
 - **structure**: no constraints; equalities only; bounds only; strictly convex `P`; least-squares
-  form (recognized from `P = AᵀA` when the problem comes from the modelling language, which knows
-  it built a sum of squares, §12.6); network structure (§10.8);
+  and lasso form, read from the `Problem`'s `structure` field (§5.1), which the modelling language
+  (§12.6) and `lsq` fill, never guessed from `P`; network structure (§10.8);
 - **size**: `n`, `m`, nonzeros, and from the symbolic analysis the predicted `nnz(L)` and flops;
 - the **request**: accuracy preset, whether duals, certificates or a basic solution are required,
   a warm start if given, a time limit, a memory budget.
@@ -1309,6 +1423,9 @@ Each solver declares what it can do, as data, in the manner of CVXPY's solver ta
 | Dual simplex (§10.5) | ● | — | — | — | — | ● | ● (basis) | ● | — |
 | Active set (§10.1) | ● | ● | — | — | — | ● | ● | ● | — |
 | Network simplex (§10.8) | network only | — | — | — | — | ● | ● (tree) | ● | — |
+| Linear solve (§10.2) | equality-only | equality-only | — | — | — | ● | ● | ● | — |
+| Least squares (§10.3) | — | least squares, with equalities | — | — | — | ● | — | ● | ● (LSMR) |
+| Structured regression (§10.4) | — | NNLS, lasso, elastic net | — | — | — | — | ● (path) | ● | — |
 
 A test asserts that each solver solves a small instance of every class it claims (§16.4).
 
@@ -1347,7 +1464,7 @@ always contains the plan.
 solve     :: Settings -> Problem -> Result Outcome                  -- pure; iteration limits only
 solveIO   :: Settings -> Hooks -> Problem -> IO (Result Outcome)    -- deadline, cancel, log
 plan      :: Settings -> Problem -> Plan                            -- what solve would do, and why
-minimize  :: SmoothSettings -> Composite -> Vector Double -> Result SmoothOutcome
+minimize  :: SmoothSettings -> Composite -> Vector Double -> Result LocalOutcome
 
 -- Sessions: factor once, solve many.
 withSession   :: Settings -> Problem -> (forall s. Session s -> ST s a) -> Either SetupError a
@@ -1364,6 +1481,17 @@ resolveIO     :: Session s -> Hooks -> IO (Result Outcome)              -- deadl
 the callback. The rank-2 `s` still keeps the handle from escaping. `update` changes values only,
 never the pattern or the number of rows, so the preallocated workspace (§1.4) and the dimension
 tags (§4.1) stay valid.
+
+**Presolve in a session.** The reductions of §6.2 are justified by values: a fixed variable, a
+duplicate or dependent row, a tightened bound or a forcing row may stop being one after an
+`update`, and its `Inverse` would then map the working solution to a wrong original one. The
+dualizer's split also depends on values, since a bound that becomes infinite splits into nothing
+(§6.3). So a session runs neither presolve nor the dualizer. Its stack holds only scaling (§6.4),
+and `update` maps the changed values through its forward map with the factors kept fixed (they stay
+powers of two, so this stays exact; the matrix may become less well equilibrated, and the analysis
+says so when it does). A test
+updates a problem whose first solve presolve would have reduced, so that the reduction no longer
+holds, and requires `resolve` to pass the verifier.
 
 `Settings` is a record with a default value and optics labels; its fields are the accuracy preset,
 limits, the memory budget, an optional solver choice, a random seed (D21), and per-solver settings
@@ -1389,12 +1517,14 @@ checked when the program is compiled:
 | A variable is used only in the model that created it | type index `m`, a rank-2 region |
 | An objective to minimize is convex; `≤` has a convex left and concave right side; `==` is affine | class constraints on the indices |
 | Data used where a sign is required has that sign | sign-indexed `Data`, checked once at construction |
-| A parametrized problem is DPP | by construction (§12.7) |
+| A parameter is used only where a value enters linearly, with its declared sign | `Param` accepted only by the linear operators and `param` (§12.7) |
 | A solution is read only from a solved outcome, and only for expressions of that model; a dual only where the outcome has duals | the `Query` applicative, indexed by dual availability (§12.6) |
 
 Not checked statically, and why: a matrix given as data being positive semidefinite (a runtime
 witness, §12.4); an exponent's range when the exponent is a runtime value (a runtime witness);
-models whose *structure* depends on runtime data (the dynamic interface, §12.8).
+models whose *structure* depends on runtime data (the dynamic interface, §12.8); whether a
+parametrized model is DPP, which `compile` checks (§12.7, D29), and the signs of parameter values,
+which `resolveWith` checks.
 
 ### 12.2 Expressions
 
@@ -1477,8 +1607,11 @@ litR    :: forall n d. (KnownNat n, KnownNat d, 1 <= d) => Data Identity 'NonNeg
 psd     :: (Shape f) => Data (Compose f f) g -> Maybe (PsdData f)   -- by Cholesky, for quadForm
 ```
 
-Every constructor rejects a value that is not finite, so a model's data passes `mkProblem` (§5.1).
-A model can still fail there, for instance on a dimension that only canonicalization fixes, so
+Every constructor rejects a value that is not finite, so a model's data passes `mkProblem`'s
+finiteness check (§5.1). Canonicalization builds its `Problem` with `infinityBound = ∞`, so the
+infinite-bound rule never fires on a model: a bound of `10²¹` in a model is a bound, not an error
+and not a dropped row, and the map from constraints to rows (§12.6) is exact. A model can still fail
+there, for instance on a dimension that only canonicalization fixes, so
 `ModelOutcome a` has an `Invalid ProblemError` constructor beside those of `Outcome`.
 
 Sparse data has the same type, built from triplets; a shape functor fixes the dimensions and the
@@ -1582,29 +1715,58 @@ leave its model, and `a` cannot mention `m`. `ModelOutcome a` has the shape of `
 and calls it) turns the term into (P) by graph implementations [DCP, CVXPYRewriting]: each
 atom contributes variables and cone constraints that describe its epigraph or hypograph, and the
 DCP rules are exactly what makes the relaxation tight. The output is (P) with a map from model
-variables to columns and from constraints to rows, for `value` and `dual`.
+variables to columns and from constraints to rows, for `value` and `dual`. The `Problem` is built
+with `infinityBound = ∞` (§12.4), so `mkProblem` drops no row and the map stays valid.
 
 - Terms carry a structural hash computed at construction, and the canonicalizer memoizes on it, so
   a subexpression used twice is canonicalized once. Sharing is recovered without `unsafePerformIO`
   or `StableName`.
 - Matrices are assembled as triplets and built once into CSC.
-- The canonicalizer records structure the classifier wants (§11.1): that the objective is a sum of
-  squares, that a constraint block is a box.
+- The canonicalizer records structure the classifier wants (§11.1) in the `Problem`'s `structure`
+  field (§5.1): that the objective is a sum of squares, kept as `(D, y)` and never multiplied out
+  first, and that a term is an ℓ₁ or elastic-net penalty. A constraint block that is a box is
+  written as a `Box` block.
 
 ### 12.7 Parameters
 
-`parameter :: (Shape f) => Model m (Param m f g)` makes a symbolic constant. A `Param` can be used
-wherever a `Data` can, and nowhere else: there is no atom that multiplies two parameters or applies
-a nonlinear atom to one. Every model is therefore affine in its parameters in the sense of DPP
-[DPP], **by construction**, with no separate check. `compile` canonicalizes once into a session
-(§11.4) plus an affine map from parameter values to `q`, `b` and the values of `P` and `A`;
-`resolveWith` applies the map and re-solves, reusing the factorization or its pattern:
+`parameter :: (Shape f, KnownSign g) => Model m (Param m f g)` makes a symbolic constant with a
+declared sign, which the model's `Params` records. A `Param` is accepted in exactly the positions
+where a value enters `P`, `q`, `A` or `b` linearly, and nowhere else:
+
+- as the coefficient of the linear operators of §12.5 (`*^`, `^*`, `!*`, `*!`, `dot`, `!*!` and
+  their relatives), where it is typed by its declared sign exactly as a `Data` is, so DCP's sign
+  rules see the declared sign;
+- as an additive constant, through `param :: Param m f g -> Expr m f 'Constant g`.
+
+It is not accepted by `^/`, `!!/` or `lerp`, whose coefficient enters as a reciprocal or needs a
+runtime witness, nor by `psd` (a `quadForm` in a constraint puts `P^{1/2}` into `A`), nor by any
+atom of §12.3 through `param`'s result: a `'Constant` expression is accepted by those atoms, so
+`exp (param p)` type-checks. The types therefore make every parameter enter through a
+linear-coefficient or constant position, but they do not see how many: `p₁ *^ (p₂ *^ x)` and
+`p₁ *^ param p₂` are well-typed and bilinear in the parameters. A static check would need a fifth
+index on every `Expr`, recording whether it holds a parameter, on every operator of §12.3–§12.5
+(D29). Instead, DPP [DPP] is checked when `compile` runs, over the untyped term, by
+`Nesterov.Expr.Param` as it builds the map: a parameter leaf below a nonlinear atom, or a product
+whose two sides both hold parameters, makes `compile` return `NotDpp` with the location of the term,
+as CVXPY's `is_dpp` does. A model that passes is affine in its parameters, and `compile`
+canonicalizes it once into a session (§11.4) plus an affine map from parameter values to `q`, `b`
+and the values of `P` and `A`; `resolveWith` applies the map and re-solves, reusing the
+factorization or its pattern:
 
 ```haskell
 compile     :: Settings -> (forall m. Model m (Objective m, Params m p, Query 'WithDuals m a))
-            -> (forall s. Compiled s p a -> ST s r) -> Either SetupError r
-resolveWith :: Compiled s p a -> p Double -> ST s (Result (ModelOutcome a))
+            -> (forall s. Compiled s p a -> ST s r) -> Either CompileError r
+resolveWith :: Compiled s p a -> p Double -> ST s (Either ParamError (Result (ModelOutcome a)))
+
+data CompileError = NotDpp Location | CompileSetup SetupError
+data ParamError   = NotFinite Location | WrongSign Location Sign
 ```
+
+DCP's verdict rests on the declared signs, so `resolveWith` checks every assignment before it
+applies the map: a value that is not finite, or whose sign differs from its parameter's declared
+sign, is a `ParamError` naming the parameter and the component, and nothing is solved. Without the
+check, `lam *^ norm x <=. 1` with `lam` declared `'NonNeg` and assigned `−5` would be a convex
+constraint canonicalized as one, and `−5t ≤ 1, ‖x‖₂ ≤ t` holds for every `x`.
 
 `Params m p` gathers the model's parameters into one `linear` container `p` (a record of shapes, or
 a `V n`), so assignments cross the `forall m` boundary as plain `p Double` values, never as `Param`
@@ -1723,8 +1885,12 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
     operations, §14.3), in `Nesterov.LinAlg.Interval`, which M13.3 introduces and §14.3 reuses. A
     bound computed in round-to-nearest is not safe.
   - **`P`.** The inequality needs `P ⪰ 0` proved, not observed. A floating-point Cholesky
-    factorization of `P + εI` that succeeds, with `ε` above an outward-rounded bound on its
-    rounding error, proves `P ⪰ −εI`. The bound then subtracts `½ε · max ‖x − x̃‖₂²` over the box,
+    factorization of `P + δI` that succeeds gives `L̃L̃ᵀ = P + δI + E`, and with an
+    outward-rounded bound `η ≥ ‖E‖₂` on its backward error that proves
+    `P = L̃L̃ᵀ − δI − E ⪰ −(δ + η)I`. The shift `δ` is chosen above `η`, so the factorization of a
+    positive semidefinite `P` succeeds, and the bound uses `ε = δ + η`, not `δ`: a successful
+    factorization of `P + δI` alone does not prove `P ⪰ −δI`. The bound then subtracts
+    `½ε · max ‖x − x̃‖₂²` over the box,
     by interval arithmetic. This is done once per problem, since branching changes only bounds. If
     the factorization fails, convexity is not proved, and the bound is `WithinTolerance`. When
     `P = 0`, these terms vanish.
@@ -1747,23 +1913,36 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
     a search that could not prune them would rarely finish, but its rigour reaches the outcome.
 
   A node is infeasible only when its relaxation returns a verified certificate. A relaxation that
-  ends `Stopped` is branched on, never pruned.
+  ends `Stopped` is branched on, never pruned. A certificate verified to `ε_inf` (§6.6) is not a
+  proof: on `x₁ − (1 + 10⁻⁹)x₂ = 0, x₁ − x₂ = 1` over `[0, 2·10⁹]² ∩ ℤ²`, `z = (1, −1)` passes at
+  `High`, yet `(10⁹ + 1, 10⁹)` is feasible. So closing a leaf on a certificate has a rigour of its
+  own, by the same correction as the bound [NeumaierShcherbina04]. For a primal certificate `z̃`,
+  with `NonNeg` entries clamped to `z̃ ≥ 0` and `d̄_b` as above, any `x` in the node's box with
+  `Ax + s = b, s ∈ K` has `bᵀz̃ − (Aᵀz̃)ᵀx = z̃ᵀs ≥ −Σ_b d̄_b ‖s_b‖₂`. The closure is `Safe` when
+  outward-rounded interval evaluation over the box proves
+  `inf_x (Aᵀz̃)ᵀx − bᵀz̃ − Σ_b d̄_b · sup ‖s_b‖₂ > 0`, which contradicts it. Otherwise, in
+  particular when a variable with a nonzero `(Aᵀz̃)ⱼ` is free, the leaf is still closed, because the
+  search could not finish otherwise, and the closure is `WithinTolerance`.
 - **`Bound`** is the smallest bound over the open nodes, with its rigour: `Safe` when every bound it
-  rests on was corrected as above, `WithinTolerance` when one came from the free-variable fallback.
+  rests on was corrected as above and every leaf closed as infeasible was closed `Safe`, since a
+  leaf closed wrongly could hold the optimum; `WithinTolerance` when one bound came from the
+  free-variable fallback or one closure was `WithinTolerance`.
   The reported gap is computed from `Bound` and the verified incumbent, and every outcome that
   carries a `Bound` carries its rigour, so a gap that is only as good as a tolerance is never
   reported as proven (D19).
 - **`Infeasible` carries `Exhausted`**, not a certificate: the node count, the reason each leaf was
-  closed, and a `Rigour`. It is `Safe` when every leaf was closed by a verified certificate or a
-  `Safe` bound, and `WithinTolerance` when any leaf was pruned on the free-variable fallback, so an
-  infeasibility that rests on a tolerance is never reported as proven (D19). The enumeration itself
+  closed, and a `Rigour`. An infeasible search has no incumbent, so no finite bound can prune a
+  node, and every leaf was closed by a verified certificate. `Exhausted` is `Safe` when every
+  closure was `Safe` (above), and `WithinTolerance` when any was not, so an infeasibility that
+  rests on a tolerance is never reported as proven (D19). The enumeration itself
   is not checked again. The `Accuracy` of §5.4 does not apply, and the type says so.
 - **The search does not build its outcome.** `Nesterov.Verify` does, as for `Outcome` (§15.2):
   `verifyMixed` takes the search log (each leaf with the certificate or bound that closed it, the
   open nodes' bounds and the polished incumbent's claim), verifies the incumbent, and checks what is
-  cheap to check: that every leaf has a verified certificate or a bound no better than the
-  incumbent, and that each `Rigour` is the weakest of those it rests on. A front end with no solver
-  for a problem, or a problem that lacks what its solver needs, uses
+  cheap to check: that every leaf has a verified certificate or a bound no better than the incumbent
+  (so, with no incumbent, a certificate), that each certificate closure's rigour is the one its
+  interval check gives, and that each `Rigour` is the weakest of those it rests on. A front end with
+  no solver for a problem, or a problem that lacks what its solver needs, uses
   `unsolved :: Reason -> MixedOutcome`, which gives `NoIncumbent` with the bound `−∞`, `Safe`
   because it claims nothing, and `Unsupported` with the plan's reason (§5.4).
 - **`Unbounded`** is reported for MILP and MIQP only, and only when the proof is exact. For rational
@@ -1905,8 +2084,24 @@ and `solveModel`'s outcome keeps its shape. Constraints in a `MixedModel` return
 because a mixed-integer solution has no duals. A DCP constraint lifted by `liftModel` does return
 one, but `solveMixed` takes `Query 'NoDuals`, so `dual` cannot be applied to it (§12.6).
 `MixedModelOutcome a` has the shape of `MixedOutcome`: `a` exists under `Optimal`, `Feasible` and
-`Unbounded`, and in every case it is read from the polished incumbent. Parameters (§12.7) work
-unchanged. `resolveWith` re-solves from the last incumbent.
+`Unbounded`, and in every case it is read from the polished incumbent.
+
+Parameters (§12.7) are declared with `parameter` through `liftModel`, and checked as in §12.7:
+DPP at compile time, sign and finiteness at each assignment. `compile` and `resolveWith` are typed
+for `Model`, `Settings`, `Query 'WithDuals` and `ModelOutcome`, so the mixed-integer forms are
+their own functions:
+
+```haskell
+compileMixed     :: MixedSettings
+                 -> (forall m. MixedModel m (Objective m, Params m p, Query 'NoDuals m a))
+                 -> (forall s. CompiledMixed s p a -> ST s r) -> Either CompileError r
+resolveMixedWith :: CompiledMixed s p a -> p Double
+                 -> ST s (Either ParamError (Result (MixedModelOutcome a)))
+```
+
+`resolveMixedWith` applies the map and searches again. It keeps the node solvers' sessions and
+offers the last incumbent, re-verified under the new values, as a starting candidate; it keeps no
+bound or pruning decision from the previous search, since those depended on the old values.
 
 ### 13.8 Formats
 
@@ -1977,8 +2172,10 @@ data Nonlinear = Nonlinear
   { dim, rows   :: Int
   , lower, upper :: Vector Double                                   -- variable bounds, ±∞
   , rowLower, rowUpper :: Vector Double                             -- l ≤ c(x) ≤ u, ±∞
-  , objective   :: forall s. MVec s -> MVec s -> ST s Double        -- f and ∇f
-  , constraints :: forall s. MVec s -> MVec s -> ST s ()            -- c(x) and J's values
+  , objective   :: forall s. MVec s -> ST s (Eval Double)           -- f(x)
+  , gradient    :: forall s. MVec s -> MVec s -> ST s (Eval Double) -- x, ∇f out; returns f(x)
+  , constraints :: forall s. MVec s -> MVec s -> ST s (Eval ())     -- x, c(x) out (rows)
+  , jacValues   :: forall s. MVec s -> MVec s -> ST s (Eval ())     -- x, J's values out (nnz)
   , jacobian    :: Pattern
   , hessian     :: Maybe LagrangianHessian                          -- pattern and values of ∇²L, or none
   }
@@ -1994,7 +2191,10 @@ data BlackBox = BlackBox
   }
 ```
 
-`mkNonlinear` checks dimensions, patterns and bounds, as `mkProblem` does (§5.1). A
+`mkNonlinear` checks dimensions, patterns and bounds, as `mkProblem` does (§5.1). Values and
+derivatives are separate calls with separate output buffers, so a filter line search (§14.6) that
+rejects a trial point pays for `f` and `c` only, never for `J`. Every call returns `Eval`, so a
+point outside the domain is `OutOfDomain` (§14.3), never a NaN. A
 `NonlinearProblem` compiles to a `Nonlinear` for the local solvers. Its graph is kept for the global
 solver, which needs to see every operation.
 
@@ -2047,7 +2247,12 @@ data LocalOutcome
 
 data Order = Critical | FirstOrder | SecondOrder
 
-data BlackBoxOutcome = BestFound Observed History StopReason
+data BlackBoxOutcome
+  = BestFound  Evaluated History StopReason  -- the best feasible or least-violating observation
+  | NoneFound  History StopReason            -- no evaluation completed: all Failed, or stopped
+
+-- point, value, constraints, noise sd
+data Evaluated = Evaluated Point Double (Vector Double) (Maybe Double)
 ```
 
 Global search returns `MixedOutcome` (§13.3) unchanged. Its `Bound` is safe and its incumbent is
@@ -2058,7 +2263,9 @@ point prove nothing there.
   conditions: stationarity of the Lagrangian, primal feasibility of rows and bounds, complementarity
   of the multipliers, and their signs. Each is relative to the magnitudes of its terms, as in §6.6,
   at the accuracy preset. A `LocalSolution` holds `x`, the row multipliers and the bound
-  multipliers.
+  multipliers. For the oracle form `f + g` (§5.2), which has no rows, the test is the
+  proximal-gradient residual `‖x − prox_g(x − ∇f(x))‖∞`, relative to `‖∇f(x)‖∞` and `1 + ‖x‖∞`; for
+  a box `g` it is the projected gradient, and the bound multipliers are read from it.
 - **`SecondOrder`** adds a check that the Hessian of the Lagrangian is positive semidefinite on the
   null space of the active constraints. The verifier finds the inertia of the KKT matrix restricted
   to the active set, `[[∇²L, J_Aᵀ], [J_A, 0]]`, with the pivoting factorization of §4.3 (D28),
@@ -2242,7 +2449,9 @@ search.
   because an epigraph variable also enters the slack `s = b − Ax`, and an unbounded slack makes the
   penalty `d̄_b · sup ‖s_b‖₂` of §13.3 infinite. When both hold, every term of the correction that
   multiplies the infinite bound has a factor exactly zero and is left out (§13.3). A node with a
-  bound of `−∞` is branched, never pruned. So every node bound is `Safe`, and a problem whose
+  bound of `−∞` is branched, never pruned. Likewise a node is closed as infeasible only when its
+  certificate's interval check of §13.3 succeeds; a certificate that passes only to `ε_inf` is
+  branched on, not trusted. So every node bound and every closure is `Safe`, and a problem whose
   optimum is at a pole, such as `min log x` over `[0, 1]`, ends with the bound `−∞` rather than an
   invented one.
 - **Minimum width.** Branching toward a pole never closes a node, and the default node and time
@@ -2257,10 +2466,15 @@ search.
   the accuracy preset (§13.3).
 - **Shor and moment bounds.** For a QCQP, the Shor relaxation [Shor87], and for a polynomial problem
   of low degree and dimension, the moment relaxation at a chosen level [Lasserre01, Parrilo03],
-  solved by the semidefinite interior-point method (§7). A semidefinite dual objective is a valid
-  bound only after the correction of [Jansson08] for the dual's measured violation, given a bound
-  on the primal variable's eigenvalues that the variable bounds supply. The corrected bound is used
-  at the root and, for small problems, at nodes.
+  solved by the semidefinite interior-point method (§7). Moment relaxations give lower bounds only.
+  They are posed on the node's box, which every global problem has (below): the box adds the
+  redundant constraint `Σᵢ (xᵢ − lᵢ)(uᵢ − xᵢ) ≥ 0`, which makes the quadratic module Archimedean
+  so that the bounds converge [Lasserre01], and it bounds the moment matrix's eigenvalues, which
+  [Jansson08] needs. Without a compact domain a relaxation can be useless at every order: Motzkin's
+  polynomial is nonnegative but `M − γ` is not a sum of squares for any `γ`, so the unconstrained
+  bound is `−∞`. A semidefinite dual objective is a valid bound only after the correction of
+  [Jansson08] for the dual's measured violation, given that eigenvalue bound. The corrected bound
+  is used at the root and, for small problems, at nodes.
 - **Convex MINLP** is solved by outer approximation [Pajarito]. §13.5's master gets gradient cuts
   for convex nonlinear constraints, besides `K*` cuts for conic ones. Convexity is proved by the
   value-level DCP check (`Nesterov.Expr.Convexity`, §12.8) or by interval analysis over the box,
@@ -2274,23 +2488,28 @@ search.
 setup :: BBSettings -> BlackBox -> ST s (Either SetupError (Optimizer s))
 ask   :: Optimizer s -> Int -> ST s [Point]                    -- up to q points to evaluate
 tell  :: Optimizer s -> [(Point, Observation)] -> ST s ()
-best  :: Optimizer s -> ST s (Maybe Observed)
+best  :: Optimizer s -> ST s (Maybe Evaluated)
 
 data Observation = Observed Double (Vector Double) (Maybe Double)  -- value, constraints, noise sd
                  | Failed                                          -- the evaluation did not complete
 ```
 
 ```haskell
-minimizeBB   :: BBSettings -> BlackBox -> (Point -> Observation) -> Result BlackBoxOutcome
+minimizeBB   :: BBSettings -> BlackBox -> (Point -> Observation)
+             -> Either SetupError (Result BlackBoxOutcome)
 minimizeBBIO :: BBSettings -> Hooks -> Int -> BlackBox -> (Point -> IO Observation)
-             -> IO (Result BlackBoxOutcome)                          -- the Int: concurrency limit
+             -> IO (Either SetupError (Result BlackBoxOutcome))    -- the Int: concurrency limit
 ```
 
 - The pure driver `minimizeBB` takes `Point -> Observation`.
 - The `IO` driver `minimizeBBIO` takes `Point -> IO Observation`, a concurrency limit, and §1.4's
   deadline, cancel and log hooks. It evaluates a batch with `async`.
-- Both return `Result BlackBoxOutcome` (§5.4). Set-backs and fallbacks go to the `Report`, beside
-  the outcome.
+- Both return `Result BlackBoxOutcome` (§5.4), or the `SetupError` of `setup` when the space or
+  settings are invalid, as `withSession` does (§11.4). Set-backs and fallbacks go to the `Report`,
+  beside the outcome. `NoneFound` is the outcome when every evaluation returned `Failed`, or a
+  deadline or cancellation came before the first observation; nothing is invented to fill
+  `BestFound` (D19). `Observed` is `Observation`'s constructor; `Evaluated` is what `best` keeps of
+  one, with the point it was taken at.
 - A run is resumed by replaying its history into `tell`. Given the seed (D21), this reproduces the
   state exactly, so no workspace needs to be serialized.
 - A `Failed` evaluation is recorded as an infeasible point. Bayesian optimization models failures as
@@ -2363,7 +2582,18 @@ Rules, first match first:
 | 7 | Otherwise | interior-point NLP | The default for NLP |
 
 Rules 4–7 give `Local`. `NLOutcome` keeps the three grades apart (D19, §15.12): it is a sum, with no
-function that turns one into another. A DCP-valid graph with integer variables could go to §13's
+function that turns one into another.
+
+**Conic-only constructs.** `liftDCP` and `fromDCP` admit all of §12, including `psdVar`, `(≽)` and
+the matrix atoms (`lambdaMax`, `lambdaMin`, `nuclearNorm`, `sigmaMax`, `logDet`, `matrixFrac`,
+`sumLargest`). Rule 2 handles them, since the convex core has their cones. Past rule 2 they have
+nowhere to go: `Nonlinear` has scalar rows `l ≤ c(x) ≤ u` only, §14.3 gives these atoms no
+evaluation with derivatives and no interval extension, and the global solver's incumbents come
+from the local solver (§14.8). The graph records which leaves are conic-only, and a graph that
+fails rule 2 and holds one is not compiled to `Nonlinear` and not given to spatial branch and bound:
+the plan is `Unsupported` with a reason naming the construct and the constraint (§5.4). A user who
+needs one in a nonconvex model writes it in a smooth form (an eigenvalue bound as a scalar
+constraint, say) or keeps the model DCP. A DCP-valid graph with integer variables could go to §13's
 mixed-integer conic search instead of spatial branch and bound; that refinement is not planned.
 
 A start point is required for rules 4–7 when no bounds give one. Otherwise the projection of zero
@@ -2406,9 +2636,29 @@ solveGlobalM :: GlobalSettings -> (forall m. NModel m (NObjective m, Query 'NoDu
   therefore be given to `solveNL` and to `solveGlobalM`. Both take `Query 'NoDuals` (§12.6), so a
   `Dual` from a constraint lifted by `liftDCP` is read through `asMultiplier` and `multiplier`,
   which answers `Just` when rule 2 of §14.10 solved the model in the convex core.
-- **The DC interface** of §14.7 is `Nesterov.DCP.DC`. Its `minimizeDC` and `(<=~)` take convex
-  expressions on both sides of the difference (§15.13). `minimizeDC` takes `Query 'NoDuals`, because
-  the subproblem's duals say nothing about the linearized parts (§14.7).
+- **The DC interface** of §14.7 is `Nesterov.DCP.DC`, with its own model monad, as `MixedModel`
+  and `NModel` have:
+
+  ```haskell
+  newtype DCModel m a                                   -- a Model plus difference-of-convex parts
+  liftDC     :: Model m a -> DCModel m a
+  (<=~)      :: Expr m Identity 'Convex g₁ -> Expr m Identity 'Convex g₂ -> DCModel m () -- f−g ≤ 0
+  startAt    :: Expr m f 'Affine g -> f Double -> DCModel m ()          -- a variable's x₀
+  minimizeDC :: DCSettings
+             -> (forall m. DCModel m ((Expr m Identity 'Convex g₁, Expr m Identity 'Convex g₂),
+                                      Query 'NoDuals m a))             -- f₀ − g₀
+             -> Result (DCModelOutcome a)
+  ```
+
+  `(<=~)` is an action of `DCModel`, not of `Model`, so a difference-of-convex constraint cannot
+  reach `solveModel` or `compile`, and a program that uses one where a convex one is required does
+  not compile (§15.8, §15.13, D19). Both sides are convex expressions (§15.13). `minimizeDC` takes
+  `Query 'NoDuals`, because the subproblem's duals say nothing about the linearized parts (§14.7).
+  `DCModelOutcome a` has the shape of `LocalOutcome` (§14.4), with `a` under `LocallyOptimal` and
+  `BelowLimit`, plus `Invalid ProblemError` as `ModelOutcome` has. The procedure starts from the
+  values given by `startAt`; a variable with none starts at a point drawn from `DCSettings`' seed
+  (D21), not at zero, because at `x₀ = 0` a symmetric concave term such as `−‖x‖₂` in circle
+  packing has the zero subgradient and the procedure stalls at its first step.
 - **Several objectives** are `paretoWeighted` and `paretoEpsilon` over a list of `Objective m`,
   returning a list of `Result (ModelOutcome a)`. Each point is a convex solve, so they take
   `Query 'WithDuals`.
@@ -2458,7 +2708,7 @@ solveGlobalM :: GlobalSettings -> (forall m. NModel m (NObjective m, Query 'NoDu
 | [MoreWild09]: smooth, piecewise-smooth and noisy problems built on [MGH81]'s functions, by data profiles | derivative-free at small budgets (BOBYQA, Nelder–Mead) | PRIMA |
 | Bayesian-optimization problems: BoTorch's synthetic functions (Branin, Hartmann-6, Ackley, Levy), constrained engineering design problems (welded beam, speed reducer, pressure vessel), and [LassoBench] | expensive black box: lengthscale priors, constraint GPs, TuRBO | BoTorch |
 | The nonconvex continuous instances of [MINLPLib], which absorbed [GLOBALLib], and the nonconvex continuous part of [QPLIB] | global | SCIP, Couenne |
-| Example polynomials of [GloptiPoly3] and [TSSOS] (Motzkin, Robinson, six-hump camel, Caprasse, Butcher, magnetism, heart) | moment and Shor bounds | GloptiPoly or TSSOS optional; known optima |
+| Example polynomials of [GloptiPoly3] and [TSSOS] (Motzkin, Robinson, six-hump camel, Caprasse, Butcher, magnetism, heart), each over an explicit box containing its known minimizers (the source's box where it gives one) | moment and Shor bounds, as lower bounds | GloptiPoly or TSSOS optional; known optima |
 | [MINLPLib] subset | MINLP | SCIP, Couenne |
 | The convex instances of [MINLPLib], by its convexity flag | convex MINLP (outer approximation, §14.8) | Bonmin, SCIP |
 | The mixed-integer nonconvex QP and QCQP instances of [QPLIB] | MINLP | SCIP, Couenne |
@@ -2481,7 +2731,7 @@ problems read directly. MINLPLib distributes `.nl` files, so the global sets nee
 | # | Guarantee | Mechanism |
 | :--- | :--- | :--- |
 | 15.1 | Scaled and original quantities are never mixed; a solver's claim cannot be returned without being mapped back | A phantom `space` index on `Problem`, `Claim` and vectors; `backward` is the only function between spaces (§6.5) |
-| 15.2 | An `Outcome` is always verified | Its data constructors are in `Nesterov.Outcome.Internal`, imported only by `Nesterov.Verify`, whose `verify` is the only function that makes one (§6.6). Everyone else matches on unidirectional pattern synonyms exported from `Nesterov.Outcome`, which can read an outcome but not build one, so `Measures` taken from one outcome cannot be put into another. The same holds for `LocalOutcome` and `MixedOutcome` (§14.4, §13.3), which `Nesterov.Verify` builds from a claim or a search log (`verifyMixed`, `unsolved`). The `Report` is not evidence and is not part of an outcome; front ends return it beside one, in a `Result` (§5.4) (§2.6 rules 2, 4) |
+| 15.2 | An `Outcome` is always verified | Its data constructors are in `Nesterov.Outcome.Internal`, imported only by `Nesterov.Verify` and by `Nesterov.Outcome` (which defines the read-only synonyms and exports no constructor), and `verify` is the only function that makes one (§6.6). Everyone else matches on unidirectional pattern synonyms exported from `Nesterov.Outcome`, which can read an outcome but not build one, so `Measures` taken from one outcome cannot be put into another. The same holds for `LocalOutcome` and `MixedOutcome` (§14.4, §13.3), which `Nesterov.Verify` builds from a claim or a search log (`verifyMixed`, `unsolved`). The `Report` is not evidence and is not part of an outcome; front ends return it beside one, in a `Result` (§5.4) (§2.6 rules 2, 4) |
 | 15.3 | Dimensions agree inside the library | Phantom dimension tags introduced by one rank-2 function after validation (§4.1) |
 | 15.4 | Row and column indices are not confused, nor original and presolved indices | Newtypes per index space |
 | 15.5 | A `Problem` is well-formed | Parse, don't validate: `mkProblem` is the only constructor (§5.1) |
@@ -2518,7 +2768,8 @@ differences; the Nesterov–Todd scaling satisfies `Wᵀ⁻¹s = Wz`.
   one for the original (§6.5), for random problems and random stacks of reductions.
 - **Metamorphic properties**, the direct tests of robustness: an outcome's kind and objective value
   are unchanged (to tolerance) when rows and columns are permuted; when rows, columns or the
-  objective are scaled by powers of two spanning twelve orders of magnitude; when a redundant
+  objective are scaled by powers of two spanning twelve orders of magnitude (which the relative
+  certificate tests of §6.6 make attainable in `Double`); when a redundant
   constraint or a duplicate row is added; when presolve, scaling or dualization is switched off.
 
 ### 16.3 Solvers
@@ -2580,6 +2831,20 @@ until explained.
 
 Fetched by `scripts/fetch-benchmarks.sh` at pinned revisions with checksums (`bench/PINS`) into a
 gitignored `_data/`. Nothing is vendored; each set's terms are in §22.4.
+
+**Archive formats.** The script decompresses `.gz`, `.tar.gz` and `.zip` archives with the system's
+`gzip`, `tar` and `unzip`, and expands [MeszarosLP]'s compressed MPS with the `emps` program that
+the same site distributes, compiled by the script from its pinned C source. [DIMACS7] and
+[LiuPataki18] distribute SeDuMi instances as MATLAB Level-5 `.mat` files, whose elements may be
+`zlib`-compressed (`miCOMPRESSED`). `nesterov-bench` reads them with a small Level-5 reader over the
+`zlib` package (a file in the HDF5-based v7.3 format is reported and skipped), and converts each
+instance's SeDuMi cones `K.f`, `K.l`, `K.q`, `K.r` and `K.s` into a `Problem` directly, as `Zero`,
+`NonNeg`, `SecondOrder` (a rotated cone by the usual linear map) and `Psd` blocks. It does not go
+through `sdp` or SDPA (§5.1), which have no `SecondOrder` blocks, and [DIMACS7]'s mixed instances
+(`nb*`, `nql*`, `qssp*`, `sched*`) need them. [QPLIB] is read as `.nl` by `Nesterov.IO.Nl` (§14.12)
+wherever its instances have quadratic constraints; §13.9's linearly constrained convex MIQPs come
+earlier and are read in the format, among those QPLIB offers, that §13.8's readers take, which
+PLAN M13.10 pins.
 
 | Set | Class | Use |
 | :--- | :--- | :--- |
@@ -2665,16 +2930,19 @@ result layout of [CVXPYBench] is part of M12, so that results can be contributed
 | **M19** sequential convex and structure | The convex–concave procedure, multi-objective scalarization, the network simplex | [ShenDCCP]'s examples, written from the papers, reach the published values; the network simplex beats the dual simplex on the [DIMACS1] set of §17.2 |
 | **M20** black box | `nesterov-blackbox`: ask/tell, Nelder–Mead, BOBYQA, COBYLA, CMA-ES, differential evolution, Bayesian optimization | On BBOB, CMA-ES and BOBYQA no worse than their references; Bayesian optimization no worse than BoTorch's default at small budgets (§14.12) |
 | **M21** release 0.3 | The nonlinear and black-box campaign, hardening, documentation | §14.12's local and black-box sets reported against every reference |
-| **M22** global optimization | Bound tightening, McCormick and αBB relaxations with outward rounding, spatial branching in the §13 search, Shor and moment bounds | On the MINLPLib nonconvex continuous and QPLIB nonconvex continuous subsets, a solved count no worse than half of SCIP's, and no reported optimum below a known one; the polynomial set's known optima bracketed by the moment bounds |
+| **M22** global optimization | Bound tightening, McCormick and αBB relaxations with outward rounding, spatial branching in the §13 search, Shor and moment bounds | On the MINLPLib nonconvex continuous and QPLIB nonconvex continuous subsets, a solved count no worse than half of SCIP's, and no reported optimum below a known one; no corrected moment bound on the polynomial set above its known optimum |
 | **M23** MINLP | Integers in spatial branch and bound, convex MINLP by outer approximation, nonlinear `MixedModel` | On the MINLPLib subset, a solved count no worse than half of SCIP's |
 | **M24** release 0.4 | The global campaign, hardening, documentation | §14.12's global sets reported against every reference |
 
-M1 is the only strict prefix. After M2, the tracks M3→M4→M5, M6, M7, M8 and M9 are largely
-independent; PLAN.md gives the edges. M11's sessions and crossover follow M10. M13 needs M11 (the
-dual simplex) and M12; M14 needs M13, M5 and M9. M16 needs M7, M1.9–M1.11, M1.13, M8.2 and M10.6;
-M17 needs M9 and M13.3; M18 needs M16, M17, M1.13 and M8.5; M19 needs M9.12, M10 and M11, and its
-convex–concave procedure also M16 and M17; M20 needs M7.10, M1.9 and M1.10. They are scheduled after
-M15 (D18), but none of them needs §13. M22 needs M13, M5, M17 and M18; M23 needs M22 and M14.
+M1 is the only strict prefix, except that M1.9–M1.11 and M1.13 may follow M3; M5.4 needs M1.9 and
+M1.10 (its SVD), M6.5 and M6.9 need M1.11, and M7.7, M8.2, M8.5, M9.7 and M13.10 need M1.9. After
+M2, the tracks M3→M4→M5, M6, M7, M8 and M9 are largely independent; PLAN.md gives the edges, among
+them M7.9 on M8.1, M7.12 on M3 and M5.7, M8.3 and M8.4 on M3, and M9.12 on M10.5. M11's sessions and
+crossover follow M10. M13 needs M11 (the dual simplex) and M12; M14 needs M13, M5 and M9. M16 needs
+M7, M1.9–M1.11, M1.13, M8.2 and M10.6; M17 needs M9 and M13.3; M18 needs M16, M17, M1.13 and M8.5;
+M19 needs M9.12, M10 and M11, and its convex–concave procedure also M16 and M17; M20 needs M7.10,
+M1.9 and M1.10. They are scheduled after M15 (D18), but none of them needs §13. M22 needs M13, M5,
+M17 and M18; M23 needs M22 and M14.
 
 ---
 
@@ -2779,7 +3047,7 @@ measures quality over many seeds against the references (§14.12).
 | D14 | Tolerances are presets with a reduced tier, not independent knobs | §6.6 |
 | D15 | The packages, split on dependency divergence | §2.1 |
 | D16 | Mixed-integer programming is in scope (2026-12-03): MILP, convex MIQP and mixed-integer conic, with SOS, semi-continuous variables and disjunctions, after release 0.1 | §13 |
-| D17 | A node is pruned on a verified certificate or a bound whose rigour is recorded; the outcome's rigour is the weakest it rests on, and the global solver's bounds are always `Safe`; an incumbent is verified in the original space after polishing | §13.3, §14.8 |
+| D17 | A node is pruned on a verified certificate or a bound, each with its rigour recorded (a certificate closure is `Safe` only when interval evaluation over the node's box proves it); the outcome's rigour is the weakest it rests on, and the global solver's bounds are always `Safe`; an incumbent is verified in the original space after polishing | §13.3, §14.8 |
 | D18 | Nonconvex optimization is in scope (2026-12-09), after release 0.2: local NLP, trust regions, nonlinear least squares, the convex–concave procedure, multi-objective scalarization, black-box methods with Bayesian optimization, spatial branch and bound, and MINLP | §14 |
 | D19 | Claims are graded: convex outcomes, `LocalOutcome`, `MixedOutcome` for global and mixed-integer search, `BlackBoxOutcome`; no outcome says more than its method proves | §1.1, §14.4 |
 | D20 | Derivatives come from automatic differentiation over the expression graph, not from differentiating Haskell functions; the term moves to `Nesterov.Expr`, and the modelling package is renamed `nesterov-model` | §2.1, §14.3 |
@@ -2791,6 +3059,7 @@ measures quality over many seeds against the references (§14.12).
 | D26 | Network LPs get the network simplex; multi-objective problems are scalarized, with no Pareto-front method of their own | §10.8, §14.7 |
 | D27 | The untyped term, its value-level DCP check, canonicalization and parameter maps live in `nesterov`; `nesterov-model` is the typed facade over them (2026-12-10) | §2.1, §12.6–§12.8 |
 | D28 | A sparse symmetric indefinite LDLᵀ with `1×1` and `2×2` pivoting, delayed pivots and exact inertia, before M18; it replaced D-deferred-12 on 2026-12-10, because the factorization without pivoting cannot factor the NLP KKT matrix or the verifier's | §4.3, §14.4, §14.6 |
+| D29 | DPP is checked at `compile` over the untyped term, not by the types: parameters are typed only by their declared sign and restricted to linear-coefficient and constant positions, and `resolveWith` checks each assignment's sign and finiteness (2026-12-11) | §12.7 |
 
 ### 20.2 Deferred
 
@@ -3162,13 +3431,19 @@ Where to start for each part of the library. Full entries are in §22.2.
    header, with the upstream's name, URL, version or commit, licence and copyright line, and a
    statement of what was changed (as Apache-2.0 §4 requires). That file is under the upstream's
    licence. `THIRD-PARTY-NOTICES.md` lists every such file with the full licence texts, and
-   `scripts/check-notices.py` keeps the list and the headers in agreement (§2.8 step 9). A
-   published package that contains such a file states it in its `.cabal` file. Its `license`
+   `scripts/check-notices.py` keeps the list and the headers in agreement (§2.8 step 9), for every
+   package, published or not. A published package whose source distribution contains such a file,
+   in its library or in a test suite (since `cabal sdist` ships both), states it in its `.cabal`
+   file. Its `license`
    field is the SPDX conjunction of the project's licence and the upstream's: `nesterov-linalg`
    has `BSD-3-Clause AND Apache-2.0`, for the port of QDLDL (§4.3). Its `license-files` lists
    every licence text, and its `extra-doc-files` lists the upstream's NOTICE file if it has one, as
-   Apache-2.0 §4(d) requires. `scripts/check-notices.py` checks that every package holding a ported
-   file has these fields, and `cabal check` checks their syntax (PLAN M1.6, M12.5).
+   Apache-2.0 §4(d) requires. `scripts/check-notices.py` checks that every published package
+   holding a ported file has these fields, and `cabal check` checks their syntax (PLAN M1.6,
+   M12.5). `nesterov-bench` is not published, so its ported files (Hypatia.jl's for M5.8, COCO's
+   for M20.2, BoTorch's for M20.12, where they land there) need the headers and the notices rows
+   only; its `license` field stays the project's. `nesterov-blackbox` is published, so a ported
+   file in its test suite needs the fields.
 3. Nothing is taken from GPL-licensed source.
 4. Default parameter values taken from another solver are documented at the setting with the
    solver and version they came from.
