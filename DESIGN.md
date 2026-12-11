@@ -309,8 +309,10 @@ By module name, across packages:
    `Nesterov.Solver.NLP.**` (SQP drives the dual active set of §10.1 for its subproblems, and
    Levenberg–Marquardt the least squares of §10.3 for its steps, §14.6), `Test.**` and `Bench.**`.
    Shared machinery lives in `Nesterov.Cone.**`, `Nesterov.KKT.**` and `Nesterov.Solver.Common.**`.
-   The projections onto simplices and norm balls of §10.7 are shared machinery, in
-   `Nesterov.Solver.Common.Projection`, because the proximal operators of §9.4 use them. The
+   The projections onto simplices and norm balls of §10.7, and the proximal operators of `Simple`
+   terms (§9.4) that use them, are shared machinery outside the solvers, in `Nesterov.Simple.**`,
+   because `Nesterov.Verify` applies `prox_g` in the first-order test for `f + g` (§14.4) and
+   imports no solver module (rule 4). The
    least-squares solvers of §10.3 and the structured regressions of §10.4 are one solver namespace,
    `Nesterov.Solver.LeastSquares.**`, because nonnegative least squares solves its passive-set
    subproblems through §10.3.
@@ -821,9 +823,11 @@ and coordinate descent all work on `D`. So a builder that knows the objective is
 `½‖Dx − y‖₂² + cᵀx`, the modelling language (§12.6) or the `lsq` constructor below, passes `D`, `y`
 and `c` in `ProblemData`, and `mkProblem` forms `P` and `q` from them, so the two cannot disagree.
 `Structure` is a hint, never needed for correctness: every solver can ignore it and use `P` and `q`.
-The transformations of §6.5 carry it when they map it exactly (scaling multiplies `D`'s columns and
-rows; presolve's column removals delete columns of `D`) and drop it otherwise, so it is never
-wrong; the analysis reports a drop. A problem built without it is classified from `P` alone and
+The transformations of §6.5 carry it when they map it exactly and drop it otherwise, so it is never
+wrong. Scaling multiplies `D`'s columns by the column factors, and `D`, `y` and `c` by the
+objective scalar's square root and the scalar itself, which is therefore rounded to an even power
+of two while `structure` is present. Presolve's removal of a column `j` fixed at `v` deletes
+column `j` of `D` and of `c` and replaces `y` by `y − v·D_j`, since `Dx − y` must keep its value; the analysis reports a drop. A problem built without it is classified from `P` alone and
 gets no least-squares solver.
 
 Convexity of `P` is not decidable cheaply and is not assumed: the factorization's sign check detects
@@ -939,6 +943,9 @@ with `z⁺ = max(z, 0)` and `z⁻ = max(−z, 0)`, and the gap, through `b_t = 1
 optimum. `Nesterov.Cone.Box.completeDual` sets `z_t` to that right-hand side, and every solver that
 drops the `t` row calls it before it returns a `Claim`, for points and for primal certificates
 (before normalizing `bᵀz = −1`, which `z_t` enters), and for each candidate of a polished claim.
+A transformation of §6.5 that removes a `Box` block's `v` rows, such as the dualizer's split
+(§6.3) or presolve's singleton rows turned into bounds (§6.2), calls it in its `backward` once
+those rows' multipliers are restored, so the original-space claim has its `z_t`.
 Their `s_t` is `1` for a point and `0` for a dual certificate. A term whose bound is infinite is
 left out, never evaluated as `0 · ∞` or `z · ∞`: a multiplier `z_{v,i} > 0` on a side with
 `lᵢ = −∞` (or `< 0` with `uᵢ = +∞`), which ADMM's polishing can produce, puts `z` outside `K*`
@@ -1129,7 +1136,11 @@ dist((−Ax)_b, K_b) ≤ ε_inf · ‖(|A||x|)_b‖∞   for every cone block b
 −qᵀx > ε_inf · |q|ᵀ|x|
 ```
 
-where `|·|` is taken entrywise. It is reported normalized, `bᵀz = −1` or `qᵀx = −1`. Absolute
+where `|·|` is taken entrywise. A `NonNeg` block, whose rows scaling may scale one by one (§6.4),
+is tested row by row, each row as a block of one, and so are the rows of `v` in a `Box` block,
+whose cone and dual cone reduce row by row once `z_t` is completed (§5.3); a block-wide `‖·‖∞`
+would let a large row hide a violation in a small one, and rescaling the large row would change
+the verdict. It is reported normalized, `bᵀz = −1` or `qᵀx = −1`. Absolute
 thresholds after that normalization would not do: with `bᵀz = −1`, `Aᵀz` carries the units of
 `A/b`, so scaling one column of `A` by `2⁴⁰` puts a rounding error of `10⁻⁴` into `Aᵀz` that no
 `Double` vector avoids, and scaling `b` by `2⁻⁴⁰` inflates `dist(z, K*)` by `2⁴⁰`. The tests above
@@ -1489,7 +1500,10 @@ dualizer's split also depends on values, since a bound that becomes infinite spl
 (§6.3). So a session runs neither presolve nor the dualizer. Its stack holds only scaling (§6.4),
 and `update` maps the changed values through its forward map with the factors kept fixed (they stay
 powers of two, so this stays exact; the matrix may become less well equilibrated, and the analysis
-says so when it does). A test
+says so when it does). `Update` carries no `(D, y)`, so an `update` that changes `P` or `q` would
+leave the problem's `structure` (§5.1) describing the old objective: a session whose solver reads
+`structure` rejects such an update with an `UpdateError`, and any other session drops `structure`.
+A test
 updates a problem whose first solve presolve would have reduced, so that the reduction no longer
 holds, and requires `resolve` to pass the verifier.
 
@@ -1517,7 +1531,7 @@ checked when the program is compiled:
 | A variable is used only in the model that created it | type index `m`, a rank-2 region |
 | An objective to minimize is convex; `≤` has a convex left and concave right side; `==` is affine | class constraints on the indices |
 | Data used where a sign is required has that sign | sign-indexed `Data`, checked once at construction |
-| A parameter is used only where a value enters linearly, with its declared sign | `Param` accepted only by the linear operators and `param` (§12.7) |
+| A parameter is typed with its declared sign and given only to the linear operators and `param` (that it enters linearly is checked by `compile`, below) | `Param` accepted only by the linear operators and `param` (§12.7) |
 | A solution is read only from a solved outcome, and only for expressions of that model; a dual only where the outcome has duals | the `Query` applicative, indexed by dual availability (§12.6) |
 
 Not checked statically, and why: a matrix given as data being positive semidefinite (a runtime
@@ -1746,9 +1760,12 @@ linear-coefficient or constant position, but they do not see how many: `p₁ *^ 
 `p₁ *^ param p₂` are well-typed and bilinear in the parameters. A static check would need a fifth
 index on every `Expr`, recording whether it holds a parameter, on every operator of §12.3–§12.5
 (D29). Instead, DPP [DPP] is checked when `compile` runs, over the untyped term, by
-`Nesterov.Expr.Param` as it builds the map: a parameter leaf below a nonlinear atom, or a product
-whose two sides both hold parameters, makes `compile` return `NotDpp` with the location of the term,
-as CVXPY's `is_dpp` does. A model that passes is affine in its parameters, and `compile`
+`Nesterov.Expr.Param` as it builds the map: a nonlinear atom whose argument holds a parameter and
+no variable (such as `exp (param p)`, which the types read as a constant), or a product whose two
+sides both hold parameters, makes `compile` return `NotDpp` with the location of the term,
+as CVXPY's `is_dpp` does. A parameter inside a nonlinear atom's affine argument is DPP, as in
+CVXPY: `sumSquares (d !* x - param y)` and `norm (p *^ x)` put `y` into `b` and `p` into `A`, and
+compile. A model that passes is affine in its parameters, and `compile`
 canonicalizes it once into a session (§11.4) plus an affine map from parameter values to `q`, `b`
 and the values of `P` and `A`; `resolveWith` applies the map and re-solves, reusing the
 factorization or its pattern:
@@ -1932,7 +1949,8 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
   reported as proven (D19).
 - **`Infeasible` carries `Exhausted`**, not a certificate: the node count, the reason each leaf was
   closed, and a `Rigour`. An infeasible search has no incumbent, so no finite bound can prune a
-  node, and every leaf was closed by a verified certificate. `Exhausted` is `Safe` when every
+  node, and every leaf was closed by a verified certificate (or, in the global search, by an
+  outward-rounded bound tightening that emptied its box, §14.8, which is `Safe`). `Exhausted` is `Safe` when every
   closure was `Safe` (above), and `WithinTolerance` when any was not, so an infeasibility that
   rests on a tolerance is never reported as proven (D19). The enumeration itself
   is not checked again. The `Accuracy` of §5.4 does not apply, and the type says so.
@@ -1940,7 +1958,7 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
   `verifyMixed` takes the search log (each leaf with the certificate or bound that closed it, the
   open nodes' bounds and the polished incumbent's claim), verifies the incumbent, and checks what is
   cheap to check: that every leaf has a verified certificate or a bound no better than the incumbent
-  (so, with no incumbent, a certificate), that each certificate closure's rigour is the one its
+  (so, with no incumbent, a certificate or an emptied box), that each certificate closure's rigour is the one its
   interval check gives, and that each `Rigour` is the weakest of those it rests on. A front end with
   no solver for a problem, or a problem that lacks what its solver needs, uses
   `unsolved :: Reason -> MixedOutcome`, which gives `NoIncumbent` with the bound `−∞`, `Safe`
@@ -2450,7 +2468,8 @@ search.
   penalty `d̄_b · sup ‖s_b‖₂` of §13.3 infinite. When both hold, every term of the correction that
   multiplies the infinite bound has a factor exactly zero and is left out (§13.3). A node with a
   bound of `−∞` is branched, never pruned. Likewise a node is closed as infeasible only when its
-  certificate's interval check of §13.3 succeeds; a certificate that passes only to `ε_inf` is
+  certificate's interval check of §13.3 succeeds, or when outward-rounded bound tightening empties
+  its box, which is a proof by itself and is logged as such; a certificate that passes only to `ε_inf` is
   branched on, not trusted. So every node bound and every closure is `Safe`, and a problem whose
   optimum is at a pole, such as `min log x` over `[0, 1]`, ends with the bound `−∞` rather than an
   invented one.

@@ -298,7 +298,8 @@ rejects perturbed ones (§18).
 - Ruiz equilibration as its first instance (§6.4), with cone-compatible row factors rounded to
   powers of two; a property that the scaled entries equal `rᵢ dⱼ aᵢⱼ` exactly.
 - Property: `backward` of an exact solution is an exact solution.
-- `structure` carried by scaling (columns and rows of `D` scaled) and dropped by any transformation
+- `structure` carried by scaling (columns of `D` scaled, and `D`, `y`, `c` by the objective scalar,
+  an even power of two while `structure` is present) and by fixed-column removal (`y` shifted) and dropped by any transformation
   that cannot map it exactly, with the drop reported (§5.1).
 
 ### M2.7 MPS and QPS
@@ -724,8 +725,8 @@ Exit: each beats the general solver on its structure in the benchmarks (§18).
 ### M8.6 Scalar problems and projections
 
 - Brent's method and golden section; projections onto the simplex and norm balls, in
-  `Nesterov.Solver.Common.Projection` so that M7.11's proximal operators may import them
-  (DESIGN §2.6 rule 3).
+  `Nesterov.Simple.**` beside the proximal operators of M7.11, outside the solvers, so that
+  `Nesterov.Verify` can apply `prox_g` (DESIGN §2.6 rules 3 and 4).
 
 ### M8.7 Benchmarks
 
@@ -817,7 +818,8 @@ Exit: §16.5 passes; the continuous [CVXPYBench] problems match CVXPY's objectiv
   M10.5, or M6.4 for a first version); should-not-compile fixtures for a `Param` or `Compiled`
   escaping its region, and for a `Param` given to `^/`, `psd` or `lerp`.
 - `parameter` with `KnownSign`; the DPP check in `compile` (§12.7, D29): `NotDpp` for
-  `p₁ *^ (p₂ *^ x)`, `p₁ *^ param p₂` and `exp (param p)`; `resolveWith`'s `ParamError` for a
+  `p₁ *^ (p₂ *^ x)`, `p₁ *^ param p₂` and `exp (param p)`, and no error for
+  `sumSquares (d !* x - param y)`; `resolveWith`'s `ParamError` for a
   `NaN`, an infinity and a negative value given to a `'NonNeg` parameter, with nothing solved.
 - The affine parameter map as `Nesterov.Expr.Param` over the untyped term, parameters as numbered
   leaves (D27), so that M19.2 can use it without the typed layer.
