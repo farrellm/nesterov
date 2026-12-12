@@ -279,13 +279,18 @@ rejects perturbed ones (§18).
 
 - `Nesterov.Verify`: the tests of §6.6 for points and certificates, the presets and their reduced
   tiers (D14). Certificate tests are relative, entry by entry and block by block, and their sums
-  compensated (§6.6).
+  compensated (§6.6). `Zero`, `NonNeg` and `Box` `v` rows tested one row at a time; a
+  certificate's `NonNeg` rows and one-sided `Box` `v` rows clamped onto `K*` before the tests; a
+  `Box` block's `t`-row inequality tested in the units of `bᵀz`, whatever `z_t` the claim carries.
 - `verify` takes a `Claim 'Original` and is the only function that returns an `Outcome`; it builds
   the outcome from exactly the values it measured, not from solver state (§6.6, §3.7, §15.2).
 - Tests: hand-computed cases; exact rational recomputation on small problems (§16.2); the two
   `2⁴⁰`-scaled certificates of §6.6 (a row-scaled dual ray, a column-scaled primal certificate)
   accepted, and their unscaled versions accepted with the same verdict; a layering
-  fixture for §2.6 rule 4; the hand-checked certificates of Primal's `certificates.md` (§3.7).
+  fixture for §2.6 rule 4; the hand-checked certificates of Primal's `certificates.md` (§3.7);
+  `z = (z_t, z_v) = (−1, 0)` on a feasible finite `Box` rejected; a certificate with a `NonNeg`
+  multiplier of `−10⁻¹⁶` accepted; a violation in one row of a `Zero` block not hidden by scaling
+  up another row of that block.
 
 ### M2.5 Analysis
 
@@ -298,9 +303,11 @@ rejects perturbed ones (§18).
 - Ruiz equilibration as its first instance (§6.4), with cone-compatible row factors rounded to
   powers of two; a property that the scaled entries equal `rᵢ dⱼ aᵢⱼ` exactly.
 - Property: `backward` of an exact solution is an exact solution.
-- `structure` carried by scaling (columns of `D` scaled, and `D`, `y`, `c` by the objective scalar,
-  an even power of two while `structure` is present) and by fixed-column removal (`y` shifted) and dropped by any transformation
-  that cannot map it exactly, with the drop reported (§5.1).
+- `structure` carried by scaling (`D`'s columns and `c` scaled by the column factors; `D` and `y`
+  by the square root of the objective scalar, and `c` by the scalar, which is an even power of two
+  while `structure` is present) and by fixed-column removal (`y` shifted), and dropped by any
+  transformation that cannot map it exactly, with the drop in the `Report` (§5.1); a property that
+  `mkProblem` of the scaled `structure` gives the scaled `P` and `q` exactly.
 
 ### M2.7 MPS and QPS
 
@@ -381,8 +388,12 @@ returns a verified certificate (§18).
 
 - Netlib and Maros–Mészáros known-answer tests in the nightly job; a first set of corpus cases with
   iteration goldens in CI.
+- The `.qplib` converter in `nesterov-bench` (DESIGN §17.2): QPLIB's text format to a `Problem`
+  for instances with linear constraints, with a test against a hand-written instance and against
+  the objective values of QPLIB's `qplib.solu`.
 - Netlib's Kennington LPs, [MeszarosLP]'s `stochlp` and `misc` sets and QPLIB's continuous convex
-  QPs in `bench/PINS` (§17.2), each subset fixed before measurement, and added to the nightly job.
+  QPs, read by that converter, in `bench/PINS` (§17.2), each subset fixed before measurement, and
+  added to the nightly job.
 - The campaign against Clarabel; results and the per-problem failures recorded in §17.1.
 
 ### M3.8 Dense columns and normal equations
@@ -630,8 +641,11 @@ and `10⁴`, as pinned in M7.1, solved to gradient tolerance (§18).
 - Gradient descent, Nesterov acceleration with adaptive restart; termination (§9.3); the drivers
   for the oracle form.
 - In `Nesterov.Verify`, the first-order test for `f + g` (§14.4), from which `minimize` builds its
-  `LocalOutcome`; `OutOfDomain` treated as a failed trial by every line search, and a NaN from a
-  user's oracle read as `OutOfDomain` (§5.2), each with a test.
+  `LocalOutcome`, for `g = 0` and a box `g` (bound KKT conditions); M7.11 extends it to the other
+  `Simple` terms, each with its `∂g` distance, and M8.6 adds the simplex and ball projections it
+  needs. A test that the maximum of `10⁹x` on `[0, 10]` is rejected at `High`.
+- `OutOfDomain` treated as a failed trial by every line search, and a NaN from a user's oracle read
+  as `OutOfDomain` (§5.2), each with a test.
 
 ### M7.5 L-BFGS
 
@@ -677,6 +691,9 @@ and `10⁴`, as pinned in M7.1, solved to gradient tolerance (§18).
 
 - The library of §9.4, each with the test `prox` = argmin by a generic solver (M3) at random points;
   the simplex and ball projections from M8.6.
+- With each term, `∂g` and the closed-form distance `dist(w, ∂g(x))`; `Nesterov.Verify`'s
+  first-order test for `f + g` (§14.4) extended from M7.4's box to every `Simple` term, with a test
+  that a point that is not stationary fails for each term.
 
 ### M7.12 Proximal gradient and FISTA
 
@@ -726,7 +743,8 @@ Exit: each beats the general solver on its structure in the benchmarks (§18).
 
 - Brent's method and golden section; projections onto the simplex and norm balls, in
   `Nesterov.Simple.**` beside the proximal operators of M7.11, outside the solvers, so that
-  `Nesterov.Verify` can apply `prox_g` (DESIGN §2.6 rules 3 and 4).
+  `Nesterov.Verify` can project onto `dom g` for the first-order test of §14.4 (DESIGN §2.6 rules
+  3 and 4).
 
 ### M8.7 Benchmarks
 
@@ -819,7 +837,10 @@ Exit: §16.5 passes; the continuous [CVXPYBench] problems match CVXPY's objectiv
   escaping its region, and for a `Param` given to `^/`, `psd` or `lerp`.
 - `parameter` with `KnownSign`; the DPP check in `compile` (§12.7, D29): `NotDpp` for
   `p₁ *^ (p₂ *^ x)`, `p₁ *^ param p₂` and `exp (param p)`, and no error for
-  `sumSquares (d !* x - param y)`; `resolveWith`'s `ParamError` for a
+  `sumSquares (d !* x - param y)`; a quadratic form whose `D` holds a parameter canonicalized
+  through `t = Dx − y` with `P = I` on `t` (§12.7), so `sumSquares (p *^ x)` re-solves correctly
+  for several `p`; the objective's constant recomputed by `resolveWith`; `resolveWith`'s
+  `ParamError` for a
   `NaN`, an infinity and a negative value given to a `'NonNeg` parameter, with nothing solved.
 - The affine parameter map as `Nesterov.Expr.Param` over the untyped term, parameters as numbered
   leaves (D27), so that M19.2 can use it without the typed layer.
@@ -858,9 +879,10 @@ set (§18).
 
 - `withSession`, `withSessionIO`, `update`, `updateIO`, `resolve`, `resolveIO` across the
   interior-point, ADMM and splitting solvers (§11.4); `update` keeps dimensions and patterns.
-- No presolve and no dualizer in a session; `update` mapped through the scaling with its factors
-  fixed (§11.4); the test of §11.4 that an update invalidating a reduction
-  presolve would have made still verifies.
+- No presolve and no dualizer in a session, and `structure` dropped when it starts, so its plan
+  never chooses 10.3 or 10.4; `update` mapped through the scaling with its factors fixed (§11.4);
+  the test of §11.4 that an update invalidating a reduction presolve would have made still
+  verifies.
 
 ### M10.6 The oracle form
 
@@ -1057,8 +1079,8 @@ worse than half of HiGHS's (§18).
   LDLᵀ.
 - Tests: `min ½x² − x` over `x ∈ [1, 1]` gives a `Safe` bound equal to `−0.5` up to rounding; the
   brute-force property of §13.9 on random convex MIQPs, with the bound never above the optimum.
-- The convex MIQP instances of QPLIB in `bench/PINS`, in the one of QPLIB's formats that M13.8's
-  readers take, pinned here (DESIGN §17.2); `.nl` waits for M17.6.
+- The convex MIQP instances of QPLIB in `bench/PINS`, read by M3.7's `.qplib` converter, extended
+  here to integer and binary variables into a `MixedProblem` (DESIGN §17.2).
 
 ### M13.11 Front end and settings
 
@@ -1103,8 +1125,8 @@ MIP problems match (§18).
   for integer constructs in `Model`, for `dual` in `MixedModel`, and for `dual` on a handle lifted
   by `liftModel` (§12.6, §15.11).
 - `compileMixed` and `resolveMixedWith` (§13.7), with the DPP and assignment checks of M9.12; a
-  test that a previous incumbent infeasible under new values is not reported, and that no bound
-  from the previous search survives.
+  test that a previous incumbent infeasible under new values is not reported, and that no bound,
+  cut or changed bound from the previous search survives in the node solvers' sessions.
 
 ### M14.5 Campaign
 
@@ -1237,7 +1259,8 @@ met by benchmark (§18).
 - A test that `linear`'s own operators work on `V3 (NExpr m Identity)`.
 - Conic-only leaves recorded in the graph; a test that a nonconvex model with a `psdVar` or a
   `lambdaMax` from `liftDCP` plans as `Unsupported`, naming the construct, while the same
-  construct in a DCP model goes to the convex core (§14.10).
+  construct in a DCP model goes to the convex core (§14.10), also when the user names a local
+  solver (rule 1); the outcome is `Global (unsolved reason)`.
 
 ### M17.6 The `.nl` reader
 
@@ -1323,7 +1346,8 @@ simplex beats the dual simplex on the [DIMACS1] set of §17.2 (§18).
 
 ### M19.1 The DC interface
 
-- `Nesterov.DCP.DC`: `DCModel`, `liftDC`, `(<=~)`, `startAt`, `minimizeDC`, `DCModelOutcome`
+- `Nesterov.DCP.DC`: `DCModel`, `liftDC`, `(<=~)`, `startAt`, `DCObjective`, `minimizeDiff`,
+  `minimizeDC`, `DCModelOutcome`
   (§14.11), with should-not-compile fixtures for a concave part where a convex one is required
   (§15.13) and for `(<=~)` inside `Model` given to `solveModel` or `compile` (§15.8).
 
@@ -1513,7 +1537,8 @@ the polynomial set above its known optimum (§18).
 ### M22.6 Campaign
 
 - The nonconvex continuous instances of MINLPLib (which absorbed GLOBALLib) and the nonconvex
-  continuous part of QPLIB, read as `.nl` and fixed in `bench/PINS`,
+  continuous part of QPLIB, read by the `.qplib` converter extended to quadratic constraints (the
+  graph `Nesterov.IO.Nl` builds, DESIGN §17.2), and fixed in `bench/PINS`,
   against SCIP and Couenne, with every reference incumbent verified.
 
 ---
@@ -1542,8 +1567,9 @@ Exit: on the MINLPLib subset, a solved count no worse than half of SCIP's (§18)
 ### M23.4 Campaign
 
 - The MINLPLib subset, fixed in `bench/PINS`, against SCIP and Couenne.
-- QPLIB's mixed-integer nonconvex QP and QCQP instances, read as `.nl` by M17.6 (with integrality
-  from the header) from the archive M22.6 pins, against SCIP and Couenne.
+- QPLIB's mixed-integer nonconvex QP and QCQP instances, read by the `.qplib` converter (with
+  integrality from the file's variable types) from the archive M22.6 pins, against SCIP and
+  Couenne.
 
 ---
 
