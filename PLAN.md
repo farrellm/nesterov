@@ -13,9 +13,9 @@ Nothing is built yet.
 ```
 M0 ─> M1 ─> M2 ─┬─> M3 ─> M4 ─> M5 ────────────────┐
                 ├─> M6 (ADMM: M6.1–M6.6)           │
-                ├─> M7 (M7.11 needs M8.6 and M3)   ├─> M10 ─> M11.6–M11.8 ─> M12 ─> M13 ─> M14 ─> M15
-                ├─> M8 (M8.7 needs M3)             │
-                ├─> M9 (M9.1–M9.5 need only M2)    │
+                ├─> M7 (exceptions: see below)     ├─> M10 ─> M11.6–M11.8 ─> M12 ─> M13 ─> M14 ─> M15
+                ├─> M8 (M8.3, M8.4, M8.7 need M3)  │
+                ├─> M9 (M9.12 needs M10.5)         │
                 └─> M11.1–M11.5 (need M4) ─────────┘
 
 M15 ─┬─> M16 ─┬─> M18 ─┐                 (M16 and M17 each feed both M18 and M19)
@@ -24,10 +24,14 @@ M15 ─┬─> M16 ─┬─> M18 ─┐                 (M16 and M17 each feed 
      └─> M20 ──────────┘
 ```
 
-- **M1** needs only M0. Within it, M1.9–M1.11 and M1.13 are not on M3's path and can follow later.
+- **M1** needs only M0. Within it, M1.9–M1.11 and M1.13 are not on M3's path and can follow later,
+  but other tracks need them: M5.4 needs M1.9 and M1.10 (with its SVD); M6.5 and M6.9 need M1.11's
+  conjugate gradients; M7.7, M8.2, M8.5, M9.7 (`psd`) and M13.10 need M1.9.
 - **M3**, **M6.1–M6.6**, **M7**, **M8** and **M9.1–M9.5** each need only M2 and can proceed in
-  parallel, with two exceptions: M7.11's `prox` test uses M8.6's projections and a generic solver
-  (M3), and M8.7 benchmarks against M3. M8.2 also needs M1.11's LSMR.
+  parallel, with these exceptions: M7.11's `prox` test uses M8.6's projections and a generic solver
+  (M3); M7.9's inconsistency test uses M8.1's certificate; M7.12 compares logistic regression with
+  M5.7 (its loss needs the `Exponential` cone) and Huber regression with M3; M8.3 and M8.4 test
+  against M3; and M8.7 benchmarks against M3. M8.2 also needs M1.11's LSMR.
 - M6.7 onward (conic splitting) needs M5's projections for the cones beyond `NonNeg`; it can start
   on LP and QP cones before M5.
 - M9.6 onward needs a solver to test against: M3 for LP and QP atoms, M5 for the rest.
@@ -157,7 +161,9 @@ Exit: §16.1 passes; the numeric LDLᵀ is within 2× of QDLDL on the benchmark 
 
 ### M1.5 Ordering
 
-- Approximate minimum degree [AMD], with dense rows deferred. A port: header and notices row.
+- Approximate minimum degree [AMD], with dense rows (degree above `max(16, 10√n)`, AMD's default)
+  removed first and ordered last (DESIGN §4.2). A port: header and notices row.
+- Test: an arrow matrix with one dense row orders that row last, in time linear in its size.
 - Properties: the result is a permutation; fill is no worse than the natural order on a set of
   fixed matrices and within a tolerance of recorded values (golden).
 
@@ -190,10 +196,13 @@ Exit: §16.1 passes; the numeric LDLᵀ is within 2× of QDLDL on the benchmark 
 
 - Cholesky, Bunch–Kaufman LDLᵀ and Householder QR on column-major dense matrices [GVL].
 
-### M1.10 Symmetric eigendecomposition
+### M1.10 Symmetric eigendecomposition and SVD
 
 - Tridiagonalization and implicit QL. Properties: orthogonality and reconstruction to a tolerance,
   including repeated and clustered eigenvalues.
+- The SVD of a general square matrix by one-sided Jacobi [GVL §8.6] (DESIGN §4.4), for M5.4's
+  Nesterov–Todd scaling and M9.11's `sigmaMax` and `nuclearNorm`. Properties: orthogonality,
+  reconstruction, and small singular values of graded matrices to high relative accuracy.
 
 ### M1.11 Krylov methods
 
@@ -235,16 +244,23 @@ rejects perturbed ones (§18).
   `Box`: dimension, dual, projection, distance (§5.3). `Box` is the homogenized cone with `t ≥ 0`
   and infinite sides imposing nothing; properties at `t = 0` and with infinite bounds, where only
   `lᵢ = −∞` and `uᵢ = +∞` occur.
+- `Nesterov.Cone.Box.completeDual`, which sets a `Box` block's `z_t` from `z_v` and leaves out
+  every infinite side (§5.3); properties that its result is in `K*` whenever `z_v` has the right
+  sign on every infinite side, and that it closes the gap at an exact optimum.
 - Properties: idempotence, Moreau's identity (§16.1).
 
 ### M2.2 The conic problem
 
-- `Problem` with the phantom `space` index (§15.1), `mkProblem` and `ProblemError`, the
+- `Problem` with the phantom `space` index (§15.1) and its `structure` field, with `lsq` forming
+  `P` and `q` from `(D, y, c)` (§5.1); `mkProblem` and `ProblemError`, the
   infinite-bound rule with `infinityBound` and the replacements, returned and kept in the problem,
   for `Box` bounds and for single-variable `NonNeg` rows on both sides, cone-parameter validation
   after the rule (`lᵢ < +∞`, `uᵢ > −∞`, `lᵢ ≤ uᵢ`), the constant `t` row of `Box`, and the
   constructors `lp` and `qp`, which write variable bounds as `Box` (§5.1).
 - Bound rows and `variableBounds` (§5.1), with a property that `lp`'s bounds are recovered exactly.
+  `lp`, `qp` and the readers write `Box` rows with coefficient `−1` and right-hand side `0`, so the
+  slack is the bounded quantity; a test fixes the signs with a hand-built `+1` row, whose bounds
+  come back negated and swapped (§5.1).
 - Tests: a `Box` lower bound of `10²¹` and the same bound as a `NonNeg` row both give
   `ProblemError`; an upper bound of `10²¹` gives `+∞` and a replacement in both forms.
 
@@ -254,17 +270,27 @@ rejects perturbed ones (§18).
   `MinimumWidth` and `Unsupported`, `Report` with the problem's replacements, and `Result`, which
   carries the report beside the outcome (§5.4).
   The data constructors in `Nesterov.Outcome.Internal`; unidirectional pattern synonyms for reading
-  exported from `Nesterov.Outcome` (§15.2); a should-not-compile fixture that builds an `Outcome`
-  outside `Nesterov.Verify`.
+  defined in and exported from `Nesterov.Outcome`, which imports `.Internal` and exports no
+  constructor (§2.6 rule 4, §15.2); a should-not-compile fixture that builds an `Outcome` outside
+  `Nesterov.Verify` from what `Nesterov.Outcome` exports; the layering allow-list for `.Internal`
+  is `Nesterov.Verify` and `Nesterov.Outcome`, with a `reported` fixture for any other importer.
 
 ### M2.4 The verifier
 
 - `Nesterov.Verify`: the tests of §6.6 for points and certificates, the presets and their reduced
-  tiers (D14).
+  tiers (D14). Certificate tests are relative, entry by entry and block by block, and their sums
+  compensated (§6.6). `Zero`, `NonNeg` and `Box` `v` rows tested one row at a time; a
+  certificate's `NonNeg` rows and one-sided `Box` `v` rows clamped onto `K*` before the tests; a
+  `Box` block's `t`-row inequality tested in the units of `bᵀz`, whatever `z_t` the claim carries.
 - `verify` takes a `Claim 'Original` and is the only function that returns an `Outcome`; it builds
   the outcome from exactly the values it measured, not from solver state (§6.6, §3.7, §15.2).
-- Tests: hand-computed cases; exact rational recomputation on small problems (§16.2); a layering
-  fixture for §2.6 rule 4; the hand-checked certificates of Primal's `certificates.md` (§3.7).
+- Tests: hand-computed cases; exact rational recomputation on small problems (§16.2); the two
+  `2⁴⁰`-scaled certificates of §6.6 (a row-scaled dual ray, a column-scaled primal certificate)
+  accepted, and their unscaled versions accepted with the same verdict; a layering
+  fixture for §2.6 rule 4; the hand-checked certificates of Primal's `certificates.md` (§3.7);
+  `z = (z_t, z_v) = (−1, 0)` on a feasible finite `Box` rejected; a certificate with a `NonNeg`
+  multiplier of `−10⁻¹⁶` accepted; a violation in one row of a `Zero` block not hidden by scaling
+  up another row of that block.
 
 ### M2.5 Analysis
 
@@ -277,6 +303,11 @@ rejects perturbed ones (§18).
 - Ruiz equilibration as its first instance (§6.4), with cone-compatible row factors rounded to
   powers of two; a property that the scaled entries equal `rᵢ dⱼ aᵢⱼ` exactly.
 - Property: `backward` of an exact solution is an exact solution.
+- `structure` carried by scaling (`D`'s columns and `c` scaled by the column factors; `D` and `y`
+  by the square root of the objective scalar, and `c` by the scalar, which is an even power of two
+  while `structure` is present) and by fixed-column removal (`y` shifted), and dropped by any
+  transformation that cannot map it exactly, with the drop in the `Report` (§5.1); a property that
+  `mkProblem` of the scaled `structure` gives the scaled `P` and `q` exactly.
 
 ### M2.7 MPS and QPS
 
@@ -285,13 +316,19 @@ rejects perturbed ones (§18).
 
 ### M2.8 The oracle form
 
-- `Smooth`, `Composite`, `Simple` and `SmoothOutcome` (§5.2). Types only; M7 fills them.
+- `Smooth`, `Composite`, `Simple`, `Eval` with `OutOfDomain`, and `LocalOutcome` with `Order`,
+  `LocalSolution` and `InfeasiblePoint` (§5.2, §14.4), its constructors behind
+  `Nesterov.Outcome.Internal` as §15.2 requires. Types only; M7 fills them. There is no
+  `SmoothOutcome`: `minimize` returns a `LocalOutcome`, because an oracle's convexity cannot be
+  checked.
 - `Smooth`'s fields are laid out as the unconstrained case of `Nonlinear` (§14.2), so that M16 and
   M18 extend it without a breaking change.
 
 ### M2.9 Benchmark data
 
-- `scripts/fetch-benchmarks.sh`, `bench/PINS` with a checksum, source and terms per archive (§22.4)
+- `scripts/fetch-benchmarks.sh`, with decompression of `.gz`, `.tar.gz` and `.zip` archives and
+  `emps` built from its pinned source for [MeszarosLP] (DESIGN §17.2), and `bench/PINS` with a
+  checksum, source and terms per archive (§22.4)
   for Netlib (feasible and infeasible) and Maros–Mészáros; `_data/` gitignored.
 - A test, run nightly, that loads every problem and reports its analysis.
 
@@ -351,8 +388,12 @@ returns a verified certificate (§18).
 
 - Netlib and Maros–Mészáros known-answer tests in the nightly job; a first set of corpus cases with
   iteration goldens in CI.
+- The `.qplib` converter in `nesterov-bench` (DESIGN §17.2): QPLIB's text format to a `Problem`
+  for instances with linear constraints, with a test against a hand-written instance and against
+  the objective values of QPLIB's `qplib.solu`.
 - Netlib's Kennington LPs, [MeszarosLP]'s `stochlp` and `misc` sets and QPLIB's continuous convex
-  QPs in `bench/PINS` (§17.2), each subset fixed before measurement, and added to the nightly job.
+  QPs, read by that converter, in `bench/PINS` (§17.2), each subset fixed before measurement, and
+  added to the nightly job.
 - The campaign against Clarabel; results and the per-problem failures recorded in §17.1.
 
 ### M3.8 Dense columns and normal equations
@@ -403,10 +444,13 @@ than Clarabel's (§18).
 
 - Formation of the dual for linear and second-order cones as a transformation, with variable cones
   stripped on both sides, `Box` bound rows split into `NonNeg` variable cones and their multipliers
-  eliminated (§6.3); the choice by symbolic cost; an override in `Settings`.
+  eliminated (§6.3); `SecondOrder` variable cones chosen as whole blocks on disjoint variables;
+  free variables' equality rows kept as a `Zero` block; the objective constant `b_xᵀD_x⁻¹q_c`
+  carried by the `Inverse`; the choice by symbolic cost; an override in `Settings`.
 - Tests: never chosen for `m ≫ n` without variable cones; chosen for a standard-form LP with
   `n ≫ m` built by `lp`, read from MPS, and written with `NonNeg` rows; not applied to a problem
-  with a multi-variable `Box` row.
+  with a multi-variable or empty non-`t` `Box` row; the round-trip property of §6.3 on LPs and
+  SOCPs with free variables, overlapping `SecondOrder` and bound-row cones, and nonzero bounds.
 
 ### M4.7 Second chance and stalls
 
@@ -462,8 +506,11 @@ Clarabel solves within the time limit, fixed and pinned in M5.3 and M5.5 (§18).
 ### M5.5 SDPA
 
 - `Nesterov.IO.Sdpa`: the sparse format, through `sdp`. SDPLIB in `bench/PINS`; the subset fixed.
+- The SeDuMi converter in `nesterov-bench` (DESIGN §17.2): a MATLAB Level-5 `.mat` reader over
+  `zlib`, and the cones `K.f`, `K.l`, `K.q`, `K.r`, `K.s` written into a `Problem` directly, not
+  through `sdp`; tests on a hand-written file with every cone kind, compressed and not.
 - The infeasible and weakly infeasible SDPs of [LiuPataki18] in `bench/PINS`, read from the
-  authors' SeDuMi files by a small converter in `nesterov-bench`: each weakly infeasible instance
+  authors' SeDuMi files by that converter: each weakly infeasible instance
   ends `Stopped (Stalled …)` (§5.4), never `Solved` or a certificate; each strongly infeasible one
   ends with a verified certificate or `Stalled`, never `Solved`.
 
@@ -472,9 +519,10 @@ Clarabel solves within the time limit, fixed and pinned in M5.3 and M5.5 (§18).
 - Aggregate sparsity pattern, chordal extension, clique tree, clique merging, the decomposed
   problem as a transformation, and completion of the dual on the way back [VA15, COSMO].
 - *(may split)* decomposition without merging first; merging and completion second.
-- [DIMACS7]'s SDPs and Mittelmann's sparse SDP set in `bench/PINS`, and the max-cut and Lovász-ϑ
-  SDPs of the [Gset] graphs, generated by `nesterov-bench`; the campaign against Clarabel with
-  decomposition on and off.
+- [DIMACS7]'s instances in `bench/PINS`, read by M5.5's SeDuMi converter, including the mixed
+  `SecondOrder` and `Psd` ones; Mittelmann's sparse SDP set in `bench/PINS`, and the max-cut and
+  Lovász-ϑ SDPs of the [Gset] graphs, generated by `nesterov-bench`; the campaign against Clarabel
+  with decomposition on and off.
 
 ### M5.7 Exponential cone
 
@@ -501,6 +549,9 @@ Exit: the [OSQPBench] classes at `Low` and `Medium` with a failure rate no worse
 ### M6.1 ADMM core
 
 - The iteration of §8.1 with a direct solve, the `ρ` vector, in-solver termination.
+- The `t` rows of `Box` blocks stripped inside the solver and `(s_t, z_t)` restored on every claim
+  by `completeDual` (§5.3, §8.1), for the iterate, the polished point and certificates; a test on a
+  `qp` with nonzero `l` and `u` whose claim passes the verifier's gap and `dist(z, K*)` checks.
 
 ### M6.2 Adaptation and infeasibility
 
@@ -542,7 +593,7 @@ Exit: the [OSQPBench] classes at `Low` and `Medium` with a failure rate no worse
 ### M6.10 PDHG
 
 - The base iteration with diagonal preconditioning, adaptive step sizes, the primal weight and
-  adaptive restarts [PDLP].
+  adaptive restarts [PDLP]; `Box` `t` rows stripped and `z_t` restored by `completeDual` (§8.3).
 
 ### M6.11 PDHG, completed
 
@@ -589,6 +640,12 @@ and `10⁴`, as pinned in M7.1, solved to gradient tolerance (§18).
 
 - Gradient descent, Nesterov acceleration with adaptive restart; termination (§9.3); the drivers
   for the oracle form.
+- In `Nesterov.Verify`, the first-order test for `f + g` (§14.4), from which `minimize` builds its
+  `LocalOutcome`, for `g = 0` and a box `g` (bound KKT conditions); M7.11 extends it to the other
+  `Simple` terms, each with its `∂g` distance, and M8.6 adds the simplex and ball projections it
+  needs. A test that the maximum of `10⁹x` on `[0, 10]` is rejected at `High`.
+- `OutOfDomain` treated as a failed trial by every line search, and a NaN from a user's oracle read
+  as `OutOfDomain` (§5.2), each with a test.
 
 ### M7.5 L-BFGS
 
@@ -634,6 +691,9 @@ and `10⁴`, as pinned in M7.1, solved to gradient tolerance (§18).
 
 - The library of §9.4, each with the test `prox` = argmin by a generic solver (M3) at random points;
   the simplex and ball projections from M8.6.
+- With each term, `∂g` and the closed-form distance `dist(w, ∂g(x))`; `Nesterov.Verify`'s
+  first-order test for `f + g` (§14.4) extended from M7.4's box to every `Simple` term, with a test
+  that a point that is not stationary fails for each term.
 
 ### M7.12 Proximal gradient and FISTA
 
@@ -641,7 +701,8 @@ and `10⁴`, as pinned in M7.1, solved to gradient tolerance (§18).
   operators (§9.4).
 - The [LIBSVM] loader in `nesterov-bench` and its datasets in `bench/PINS` (§17.2), shared with M8.4
   (whichever lands first adds them); ℓ₁-regularized logistic and Huber regression on them against
-  M3 on the same models.
+  the interior-point method on the same models: Huber from M3, logistic from M5.7, whose
+  `Exponential` cone its loss needs.
 
 ---
 
@@ -656,8 +717,10 @@ Exit: each beats the general solver on its structure in the benchmarks (§18).
 
 ### M8.2 Least squares
 
-- Sparse least squares through the augmented system or normal equations, chosen by symbolic cost;
-  LSMR for operators; equality constraints and a Tikhonov term.
+- Sparse least squares on `(D, y)` from the `Problem`'s `structure` (DESIGN §5.1), through the
+  augmented system, QR or the normal equations, chosen by symbolic cost and by `D`'s estimated
+  condition; LSMR for operators; equality constraints and a Tikhonov term. In
+  `Nesterov.Solver.LeastSquares.**`, which M8.3 and M8.4 share (DESIGN §2.6 rule 3).
 
 ### M8.3 Nonnegative least squares
 
@@ -678,7 +741,10 @@ Exit: each beats the general solver on its structure in the benchmarks (§18).
 
 ### M8.6 Scalar problems and projections
 
-- Brent's method and golden section; projections onto the simplex and norm balls.
+- Brent's method and golden section; projections onto the simplex and norm balls, in
+  `Nesterov.Simple.**` beside the proximal operators of M7.11, outside the solvers, so that
+  `Nesterov.Verify` can project onto `dom g` for the first-order test of §14.4 (DESIGN §2.6 rules
+  3 and 4).
 
 ### M8.7 Benchmarks
 
@@ -729,10 +795,14 @@ Exit: §16.5 passes; the continuous [CVXPYBench] problems match CVXPY's objectiv
 
 - The canonicalizer with memoization on term hashes, as `Nesterov.Expr.Canon` in `nesterov` over the
   untyped term (D27); affine atoms and the `NonNeg` atoms of §12.3; `solveModel` end to end on LPs.
+- The `Problem` built with `infinityBound = ∞` (§12.4); a test that a model bound of `10²¹` stays a
+  bound and that `dual` reads the right row after it.
 
 ### M9.7 Quadratic and second-order atoms
 
-- Quadratic forms kept in `P` (D1); the `SecondOrder` atoms; structure notes for the classifier.
+- Quadratic forms kept in `P` (D1); the `SecondOrder` atoms; the `structure` field filled for a
+  sum of squares, with `(D, y)` never multiplied out first, and for ℓ₁ and elastic-net terms
+  (§5.1, §12.6).
 
 ### M9.8 Exponential and power atoms
 
@@ -764,7 +834,14 @@ Exit: §16.5 passes; the continuous [CVXPYBench] problems match CVXPY's objectiv
 
 - `Param`, `Params`, `compile`, `resolveWith` over sessions with the signatures of §12.7 (needs
   M10.5, or M6.4 for a first version); should-not-compile fixtures for a `Param` or `Compiled`
-  escaping its region.
+  escaping its region, and for a `Param` given to `^/`, `psd` or `lerp`.
+- `parameter` with `KnownSign`; the DPP check in `compile` (§12.7, D29): `NotDpp` for
+  `p₁ *^ (p₂ *^ x)`, `p₁ *^ param p₂` and `exp (param p)`, and no error for
+  `sumSquares (d !* x - param y)`; a quadratic form whose `D` holds a parameter canonicalized
+  through `t = Dx − y` with `P = I` on `t` (§12.7), so `sumSquares (p *^ x)` re-solves correctly
+  for several `p`; the objective's constant recomputed by `resolveWith`; `resolveWith`'s
+  `ParamError` for a
+  `NaN`, an infinity and a negative value given to a `'NonNeg` parameter, with nothing solved.
 - The affine parameter map as `Nesterov.Expr.Param` over the untyped term, parameters as numbered
   leaves (D27), so that M19.2 can use it without the typed layer.
 
@@ -802,6 +879,10 @@ set (§18).
 
 - `withSession`, `withSessionIO`, `update`, `updateIO`, `resolve`, `resolveIO` across the
   interior-point, ADMM and splitting solvers (§11.4); `update` keeps dimensions and patterns.
+- No presolve and no dualizer in a session, and `structure` dropped when it starts, so its plan
+  never chooses 10.3 or 10.4; `update` mapped through the scaling with its factors fixed (§11.4);
+  the test of §11.4 that an update invalidating a reduction presolve would have made still
+  verifies.
 
 ### M10.6 The oracle form
 
@@ -831,7 +912,8 @@ solution on all of it (§18).
 
 - Bounded variables, with `l ≤ x ≤ u` recovered from the bound rows by §5.1's `variableBounds`;
   every other row becomes a simplex row with a bounded logical variable whose bounds come from its
-  cone (`Zero`: fixed; `NonNeg`: one side; `Box`: both). A `MixedProblem`'s bounds are taken from
+  cone (`Zero`: fixed; `NonNeg`: one side; `Box`: both). There is no `t` row; claims get `z_t`
+  from `completeDual` (§5.3). A `MixedProblem`'s bounds are taken from
   its own `lower` and `upper` (§13.2) and intersected with these.
 - The two-pass ratio test with bound flipping, basis bookkeeping.
 - Tests: an LP built by `lp` and the same LP written with `NonNeg` bound rows give the same basis
@@ -891,7 +973,9 @@ Exit: §17.1's release targets met, or the gap explained in DESIGN.md (§18).
   and tested in CI.
 - Licence metadata (DESIGN §22.3 item 2): `nesterov-linalg`'s compound `license`, its
   `license-files` and any upstream NOTICE, checked by `cabal check` and `scripts/check-notices.py`;
-  the same check for every package holding a ported file.
+  the same check for every published package whose source distribution, library or test suite,
+  holds a ported file. `nesterov-bench`, not published, needs only the headers and notices rows
+  (DESIGN §22.3 item 2).
 - `nesterov-blackbox` is not uploaded at releases 0.1 or 0.2. It is a stub until M20.1, and an empty
   package on Hackage would reserve the name with nothing behind it. It stays in `cabal.project` and
   CI; the release scripts upload an explicit list of packages, and it joins the list at M21.3.
@@ -936,9 +1020,12 @@ worse than half of HiGHS's (§18).
   from M14; terms with a zero factor left out;
   the fallback to a verified dual objective, marked `WithinTolerance`; `Bound` with its rigour.
 - `verifyMixed` in `Nesterov.Verify`: the search log's checks of §13.3, with the rigour of `Bound`
-  and `Exhausted` as the weakest they rest on. Tests: a log with one leaf pruned on the fallback
-  gives `Infeasible` with `WithinTolerance`; a log with a leaf bound better than the incumbent is
-  rejected.
+  and `Exhausted` as the weakest they rest on; the rigour of a certificate closure by interval
+  evaluation over the node's box (§13.3). Tests: a log that closes the root of §13.3's near-singular
+  example on `z = (1, −1)` gives `Infeasible` with `WithinTolerance`, never `Safe`;
+  a certificate on a bounded node whose interval check succeeds closes it `Safe`; a log with one
+  leaf pruned on the fallback gives `Optimal` with a `WithinTolerance` bound; an `Infeasible` log
+  with a bound-pruned leaf, and a log with a leaf bound better than the incumbent, are rejected.
 - Property: never above the exact rational optimum of random bounded LPs, with the dual perturbed,
   including LPs built so that round-to-nearest evaluation of the bound would exceed the optimum.
 - Property, for the conic correction: never above the optimum of random small problems with
@@ -985,12 +1072,15 @@ worse than half of HiGHS's (§18).
 - The active set (§10.1) and the interior-point method as node solvers; `plan`'s node-solver choice
   (§13.6).
 - The quadratic terms of the safe bound (§13.3): `P ⪰ −εI` proved once per problem by a Cholesky
-  factorization of `P + εI` with an outward-rounded bound on its error, the dual base
-  `−½x̃ᵀPx̃ − bᵀz̃`, the residual `Px̃ + Aᵀz̃ + q`, and the `½ε` term over the box;
-  `WithinTolerance` when the factorization fails.
+  factorization of `P + δI` with an outward-rounded bound `η` on its backward error, and
+  `ε = δ + η`; the dual base `−½x̃ᵀPx̃ − bᵀz̃`, the residual `Px̃ + Aᵀz̃ + q`, and the `½ε` term
+  over the box; `WithinTolerance` when the factorization fails. A property on random near-singular
+  `P`: whenever the proof succeeds, `P + εI` is positive semidefinite, checked by an exact rational
+  LDLᵀ.
 - Tests: `min ½x² − x` over `x ∈ [1, 1]` gives a `Safe` bound equal to `−0.5` up to rounding; the
   brute-force property of §13.9 on random convex MIQPs, with the bound never above the optimum.
-- The convex MIQP instances of QPLIB in `bench/PINS`.
+- The convex MIQP instances of QPLIB in `bench/PINS`, read by M3.7's `.qplib` converter, extended
+  here to integer and binary variables into a `MixedProblem` (DESIGN §17.2).
 
 ### M13.11 Front end and settings
 
@@ -1034,6 +1124,9 @@ MIP problems match (§18).
   `solveMixed` with `Query 'NoDuals`, `MixedModelOutcome` (§13.7), with should-not-compile fixtures
   for integer constructs in `Model`, for `dual` in `MixedModel`, and for `dual` on a handle lifted
   by `liftModel` (§12.6, §15.11).
+- `compileMixed` and `resolveMixedWith` (§13.7), with the DPP and assignment checks of M9.12; a
+  test that a previous incumbent infeasible under new values is not reported, and that no bound,
+  cut or changed bound from the previous search survives in the node solvers' sessions.
 
 ### M14.5 Campaign
 
@@ -1081,8 +1174,8 @@ StRD nonlinear regression problem from both starts with at least as many correct
 
 ### M16.2 Local outcomes and the KKT verifier
 
-- `LocalOutcome`, `Order`, `LocalSolution`, `InfeasiblePoint` (§14.4), with constructors exported
-  as §15.2 requires for `Outcome`.
+- `LocalOutcome` and its first-order test for `f + g` exist from M2.8 and M7; here the KKT tests
+  for rows and bounds and the second-order test are added (§14.4).
 - In `Nesterov.Verify`: the first-order KKT tests at the presets, and the second-order test by the
   inertia of the unregularized active-set KKT matrix through M1.13 (§14.4).
 - The check behind `Critical` (§14.4), without a solver: original-space feasibility, agreement of
@@ -1164,12 +1257,19 @@ met by benchmark (§18).
   `Query 'NoDuals`, with a should-not-compile fixture for `dual` on a handle lifted by `liftDCP`.
   `intVariable` waits for M23.3, because only spatial branch and bound can solve it.
 - A test that `linear`'s own operators work on `V3 (NExpr m Identity)`.
+- Conic-only leaves recorded in the graph; a test that a nonconvex model with a `psdVar` or a
+  `lambdaMax` from `liftDCP` plans as `Unsupported`, naming the construct, while the same
+  construct in a DCP model goes to the convex core (§14.10), also when the user names a local
+  solver (rule 1); the outcome is `Global (unsolved reason)`.
 
 ### M17.6 The `.nl` reader
 
 - `Nesterov.IO.Nl`: the text and binary forms of [Gay05], into `Nesterov.Expr`; round trips through
-  a writer. Hock–Schittkowski and the CUTE subset, from the source M16.1 chose, in `bench/PINS`,
-  with the subset fixed.
+  a writer. `NonlinearProblem`'s `kinds` filled from the header's integer counts (`nbv`, `niv`, and
+  the nonlinear integer counts `nlvbi`, `nlvci`, `nlvoi`), in the variable order [Gay05] fixes; a
+  test on a file with binary and integer variables in both linear and nonlinear positions.
+  Hock–Schittkowski and the CUTE subset, from the source M16.1 chose, in `bench/PINS`, with the
+  subset fixed.
 
 ---
 
@@ -1246,14 +1346,17 @@ simplex beats the dual simplex on the [DIMACS1] set of §17.2 (§18).
 
 ### M19.1 The DC interface
 
-- `Nesterov.DCP.DC`: `minimizeDC`, `(<=~)`, with should-not-compile fixtures for a concave part
-  where a convex one is required (§15.13).
+- `Nesterov.DCP.DC`: `DCModel`, `liftDC`, `(<=~)`, `startAt`, `DCObjective`, `minimizeDiff`,
+  `minimizeDC`, `DCModelOutcome`
+  (§14.11), with should-not-compile fixtures for a concave part where a convex one is required
+  (§15.13) and for `(<=~)` inside `Model` given to `solveModel` or `compile` (§15.8).
 
 ### M19.2 The convex–concave procedure
 
 - Linearization as parameters of a compiled model (M9.12); the penalty variant with a growing weight
-  [Lipp16]; `LocallyOptimal Critical`, with the claim carrying the final subproblem and its
-  primal–dual pair for M16.2's check; `minimizeDC` takes `Query 'NoDuals`.
+  [Lipp16]; the start from `startAt` or from the seeded draw, with a test that circle packing does
+  not stall at its first step; `LocallyOptimal Critical`, with the claim carrying the final
+  subproblem and its primal–dual pair for M16.2's check; `minimizeDC` takes `Query 'NoDuals`.
 - The examples of [ShenDCCP] and [Lipp16] (circle packing, boolean least squares, phase retrieval,
   and the others they report), written from the papers only, never from DCCP's GPL source (§22.3).
 
@@ -1284,15 +1387,18 @@ BoTorch's default at small budgets (§18, §14.12).
 
 ### M20.1 The package and ask/tell
 
-- `nesterov-blackbox`: `BlackBox`, `Observation`, `setup`/`ask`/`tell`/`best`, the pure driver
-  `minimizeBB` and the `IO` driver `minimizeBBIO` with `async`, both returning
-  `Result BlackBoxOutcome` with set-backs in the `Report`, resumption by replay, `BlackBoxOutcome`
-  (§14.9). The package's `-O2` (D6).
+- `nesterov-blackbox`: `BlackBox`, `Observation`, `Evaluated`, `setup`/`ask`/`tell`/`best`, the
+  pure driver `minimizeBB` and the `IO` driver `minimizeBBIO` with `async`, both returning
+  `Either SetupError (Result BlackBoxOutcome)` with set-backs in the `Report`, resumption by
+  replay, `BlackBoxOutcome` with `BestFound` and `NoneFound` (§14.9). Tests: every evaluation
+  `Failed`, and a deadline before the first observation, give `NoneFound`; an invalid space gives
+  the `SetupError`. The package's `-O2` (D6).
 - The seeded `splitmix` generator in settings (D21); scrambled Sobol sequences [JoeKuo08].
 
 ### M20.2 Test functions and the reference harness
 
-- The `bbob` functions ported from [COCO] (header and notices row), with classic small functions;
+- The `bbob` functions ported from [COCO] into `nesterov-bench` (header and notices row; DESIGN
+  §22.3 item 2), with classic small functions;
   pycma, PRIMA and BoTorch in `bench/reference/`.
 - *(may split)* the `bbob-noisy`, `bbob-constrained`, `bbob-mixint` and `bbob-largescale` suites
   from the same source, for M20.5, M20.10 and M20.11 (§14.12).
@@ -1356,9 +1462,9 @@ BoTorch's default at small budgets (§18, §14.12).
   `bbob-mixint` for integer inputs and differential evolution, and `bbob-largescale` for TuRBO and
   CMA-ES, reported the same way.
 - [MoreWild09] by data profiles for BOBYQA and Nelder–Mead against PRIMA.
-- For Bayesian optimization against BoTorch: BoTorch's synthetic functions, ported (header and
-  notices row), the engineering design problems that M16.1 sourced, and [LassoBench] in
-  `bench/reference/`.
+- For Bayesian optimization against BoTorch: BoTorch's synthetic functions, ported into
+  `nesterov-bench` (header and notices row), the engineering design problems that M16.1 sourced, and
+  [LassoBench] in `bench/reference/`.
 
 ---
 
@@ -1386,8 +1492,8 @@ Exit: §14.12's local and black-box sets reported against every reference (§18)
 ## M22 — global optimization
 
 Exit: on the MINLPLib nonconvex continuous and QPLIB nonconvex continuous subsets, a solved count no
-worse than half of SCIP's, and no reported optimum below a known one; the polynomial set's known
-optima bracketed by the moment bounds (§18).
+worse than half of SCIP's, and no reported optimum below a known one; no corrected moment bound on
+the polynomial set above its known optimum (§18).
 
 ### M22.1 Bound tightening
 
@@ -1421,13 +1527,18 @@ optima bracketed by the moment bounds (§18).
 
 - The Shor relaxation for QCQP and the moment relaxation for polynomials, through the semidefinite
   interior-point method; the rigorous correction of [Jansson08].
-- Tests: the example polynomials of [GloptiPoly3] and [TSSOS] (§14.12), whose corrected bounds must
-  not exceed the known optima.
+- Relaxations posed on the box, with the redundant constraint `Σᵢ (xᵢ − lᵢ)(uᵢ − xᵢ) ≥ 0` and the
+  eigenvalue bound for [Jansson08] taken from it (§14.8); a problem with an unbounded variable gets
+  no moment bound.
+- Tests: the example polynomials of [GloptiPoly3] and [TSSOS], each over its box (§14.12), whose
+  corrected bounds, lower bounds only, must not exceed the known optima; Motzkin's bound is finite
+  over its box at the order given.
 
 ### M22.6 Campaign
 
 - The nonconvex continuous instances of MINLPLib (which absorbed GLOBALLib) and the nonconvex
-  continuous part of QPLIB, read as `.nl` and fixed in `bench/PINS`,
+  continuous part of QPLIB, read by the `.qplib` converter extended to quadratic constraints (the
+  graph `Nesterov.IO.Nl` builds, DESIGN §17.2), and fixed in `bench/PINS`,
   against SCIP and Couenne, with every reference incumbent verified.
 
 ---
@@ -1456,8 +1567,9 @@ Exit: on the MINLPLib subset, a solved count no worse than half of SCIP's (§18)
 ### M23.4 Campaign
 
 - The MINLPLib subset, fixed in `bench/PINS`, against SCIP and Couenne.
-- QPLIB's mixed-integer nonconvex QP and QCQP instances, from the archive of M13.10, against SCIP
-  and Couenne.
+- QPLIB's mixed-integer nonconvex QP and QCQP instances, read by the `.qplib` converter (with
+  integrality from the file's variable types) from the archive M22.6 pins, against SCIP and
+  Couenne.
 
 ---
 
