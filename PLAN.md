@@ -528,6 +528,21 @@ Clarabel solves within the time limit, fixed and pinned in M5.3 and M5.5 (§18).
 
 - Barrier, gradient and Hessian products; dual scaling; the neighbourhood line search (§7.2);
   projection by a scalar Newton iteration.
+- Tests, barrier: the gradient and the Hessian product against finite differences at random
+  interior points, including points near each part of the boundary; the Hessian positive definite;
+  the identities of a 3-logarithmically homogeneous barrier, `⟨∇f(s), s⟩ = −3` and
+  `∇²f(s) s = −∇f(s)`; the central point satisfies `s = −∇f(s)`; the conjugate gradient, which
+  has no closed form, inverts the primal one: `−∇f*(−∇f(s)) = s`.
+- Tests, projection: a point in the cone is returned unchanged; a point in the polar cone `−K*`
+  goes to `0`; a point with `x ≤ 0` and `y ≤ 0` goes to `(x, 0, max(z, 0))`; on random points, the
+  Moreau decomposition `v = Π_K(v) + Π_{−K*}(v)` holds with the two parts orthogonal, to rounding.
+- Tests, small problems with known outcomes: `min z` with `(1, 1, z) ∈ K` gives `e`; maximum
+  entropy over the simplex in `ℝⁿ` gives `log n` at the uniform point; `min z` with
+  `(−1, y, z) ∈ K`, whose solution `(−1, 0, 0)` lies on the face `y = 0` where the barrier
+  degenerates, ends `Solved` or `Stalled`, never with a wrong value; `min x` with `(x, 1, 1) ∈ K`
+  returns a verified unboundedness certificate; `(x, 1, −1) ∈ K` returns a verified infeasibility
+  certificate; `(x, 1, 0) ∈ K`, weakly infeasible, ends `Stalled`, never `Solved` or a certificate
+  (as M5.5's weakly infeasible SDPs). Every iterate of these solves stays in the interior.
 
 ### M5.8 Power cones
 
