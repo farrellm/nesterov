@@ -1177,8 +1177,9 @@ tests:
 
 Snapping is one pass over the failing columns or rows, so it is deterministic and costs one sweep
 of `A` and `P`. The snapped certificate is renormalized to `bᵀz = −1` or `qᵀx = −1`, since
-snapping and clamping both change the separation, and every test above is then applied to it,
-unchanged, including the cone tests of the blocks whose entries it zeroed (zeroing one entry of a
+snapping and clamping both change the separation; if the snapped `bᵀz` or `qᵀx` is not negative
+(many small shares can add up to the whole separation), there is nothing to renormalize and the
+certificate fails. Otherwise every test above is then applied to it, unchanged, including the cone tests of the blocks whose entries it zeroed (zeroing one entry of a
 `SecondOrder` or `Exponential` block can leave `K*`, and the block test reports it). So snapping
 never accepts a vector that would fail the tests: it only chooses which vector to test, and the
 reported certificate is the snapped one. It keeps the tests' invariance: scaling row `i` by `eᵢ`
@@ -1417,7 +1418,7 @@ reason (`StepTooSmall`, `NotADescentDirection`, `MaxEvaluations`), which is a se
 | L-BFGS-B | box constraints | [LBFGSB] |
 | Newton with a modified Cholesky factorization | explicit Hessians, small or sparse | [NW ch. 3], [BV ch. 9] |
 | Newton–CG (truncated) | Hessian–vector products only | [NW ch. 7] |
-| Newton with equality constraints, infeasible start | `Ax = b` | [BV ch. 10] |
+| Newton with equality constraints, after a least-squares feasibility phase | `Ax = b`, `f` known convex | [BV ch. 10] |
 | Trust region: Steihaug–CG, and Moré–Sorensen when dense | nonconvex `f`; the default with a Hessian when `f` is not known convex (§14.6) | [Steihaug83, MoreSorensen83, ConnGouldToint] |
 | Trust region with bounds | nonconvex `f` with a box | [ConnGouldToint] |
 
@@ -1425,12 +1426,24 @@ Newton with equality constraints has no problem form of its own: `Smooth` and `C
 have no rows, and release 0.1 has no verifier for rows' KKT conditions. It is an internal component
 of `Nesterov.Solver.Smooth`, used by the local NLP solvers of §14.6 for steps on linear equality
 rows, and becomes reachable by users through `minimizeLocal` on a `Nonlinear` whose rows are linear
-equalities, when M16.2 adds the row KKT tests. It factors its KKT system with `nesterov-linalg`'s
-quasidefinite LDLᵀ (§4.3), not through the linear-solve solver of §10.2, which rule 3 of §2.6
-keeps it from importing. An inconsistent `Ax = b` ends at the least-squares point, where the
-gradient `Aᵀ(Ax − b)` of the violation is zero, reported as `LocallyInfeasible` with that
-violation; `LocalOutcome` has no certificate constructor, and for linear rows that point is the
-evidence a certificate would carry.
+equalities, whose variables have no finite bounds, since the method ignores bounds, and whose `f`
+is known convex, when M16.2 adds the row KKT tests. Any other such `Nonlinear` goes to the local
+solvers of §14.6. It factors its KKT system with `nesterov-linalg`'s quasidefinite LDLᵀ (§4.3), not
+through the linear-solve solver of §10.2, which rule 3 of §2.6 keeps it from importing. The method
+factors in the inertia mode of §4.3 (D24), which requires `(n, m, 0)`; an oracle that claims
+convexity wrongly therefore gives a reported failure, never a step along a direction that is not
+one of descent.
+
+The method has two phases. The first always runs: it computes the least-squares point of
+`min ½‖Ax − b‖²` from the regularized augmented system `[[I, A], [Aᵀ, −δI]]` with iterative
+refinement, one factorization with the sparsity of the KKT matrix. If the violation `‖Ax − b‖`
+there is above the tolerance, `Ax = b` is inconsistent, and the result is `LocallyInfeasible` at
+that point, where the gradient `Aᵀ(Ax − b)` of the violation is zero to rounding by construction;
+`LocalOutcome` has no certificate constructor, and for linear rows that point is the evidence a
+certificate would carry. Otherwise the second phase is Newton's method from that feasible point
+[BV ch. 10], with backtracking on `f` alone. Starting feasible avoids the infeasible-start method's
+stall on a rank-deficient, inconsistent `A`, where the regularized step leaves the residual
+unchanged.
 
 ### 9.3 Termination
 
@@ -1525,8 +1538,8 @@ then choose its node solver (§13.6). Rules, first match first:
 | # | If | Then | Because |
 | :--- | :--- | :--- | :--- |
 | 1 | The user named a solver | that solver, no fallback unless asked | The user knows something the classifier does not |
-| 2 | Unconstrained or equality-only QP, without least-squares structure | linear solve (10.2) | It is one factorization |
-| 3 | Least-squares structure with `c = 0` and only `Zero` rows; or with `c = 0` and only `x ≥ 0` bound rows; or a lasso or elastic-net term with no rows beyond its epigraph; network LP | 10.3; 10.4 (NNLS); 10.4 (lasso); 10.8 | Each is the class its solver takes (§11.2), and no wider |
+| 2 | Unconstrained or equality-only QP, unless rule 3 takes it | linear solve (10.2) | It is one factorization |
+| 3 | Least-squares structure with `c = 0` and only `Zero` rows; or with `c = 0` and only `x ≥ 0` bound rows; or a lasso term with `c = 0`, or an elastic-net term, with no rows beyond its epigraph; network LP | 10.3; 10.4 (NNLS); 10.4 (lasso); 10.8 | Each is the class its solver takes (§11.2), and no wider |
 | 4 | LP with a basis to warm-start from, or a basic solution required | dual simplex; or IPM then crossover if cold | §3.4 |
 | 5 | Small dense QP (`n` below a threshold) with a warm start | active set (10.1) | Sequences such as MPC |
 | 6 | A session whose matrices are unchanged since the last solve, accuracy `Medium` or `Low` | ADMM, or splitting for cones | Factorization reuse and warm starts (§3.2) |
@@ -1536,14 +1549,18 @@ then choose its node solver (§13.6). Rules, first match first:
 
 Rule 3's guards are the constraint classes of §11.2. `structure` is filled whenever the objective
 has the form, also for constrained least squares, constrained lasso or a portfolio model with a
-lasso term, and those fall through to the general rules. The guards also require `c = 0` for 10.3
-and NNLS: they solve on `(D, y)`, and `½‖Dx − y‖₂² + cᵀx` with `c` outside the range of `Dᵀ` is
-unbounded, which the general rules detect with a certificate and these solvers cannot (§11.2's
-certificate column). A problem with `c ≠ 0` keeps `structure` for the rules that follow.
+lasso term, and those fall through to the general rules. The guards also require `c = 0` for 10.3,
+NNLS and the pure lasso: they solve on `(D, y)`, and `½‖Dx − y‖₂² + cᵀx` with `c` outside the
+range of `Dᵀ` can be unbounded, as can the lasso when `|cⱼ|` exceeds `λ` on a zero column of `D`,
+which the general rules detect with a certificate and these solvers cannot (§11.2's certificate
+column). An elastic-net term is strongly convex, so its objective is bounded whatever `c` is. A
+problem with `c ≠ 0` keeps `structure` for the rules that follow.
 
-Rule 2 leaves out problems with least-squares structure. Every problem 10.3 takes is unconstrained
-or has only equalities, so without that exclusion rule 2 would catch them all and 10.3 would
-never run. 10.3 solves on `D` and never forms `DᵀD`, which squares the condition number.
+Rule 2 leaves out the problems rule 3 takes. Every problem 10.3 takes is unconstrained or has only
+equalities, so without that exclusion rule 2 would catch them all and 10.3 would never run. An
+equality-only least-squares problem with `c ≠ 0` fails rule 3's guard and so stays with rule 2's
+linear solve, which detects unboundedness with a certificate. 10.3 solves on `D` and never forms
+`DᵀD`, which squares the condition number.
 
 The plan is made from the analysis (§6.1), before presolve runs. When it chooses 10.3 or 10.4,
 which need `structure`, presolve runs only reductions that carry `structure` exactly (§5.1): fixed
@@ -1910,6 +1927,9 @@ handles. The session tag `s` is quantified as in `withSession` (§11.4), and `a`
 `m` nor `s`. The map is
 computed by `Nesterov.Expr.Param` over the untyped term (D27). There a parameter is a numbered
 leaf, so the convex–concave procedure (§14.7) uses the same machinery without the typed layer.
+`compile` is deterministic: the same model gives the same map, bit for bit, with no dependence on
+hashing order, parallelism or the random generator. The `Critical` check of §14.4 rebuilds the map
+in the verifier and compares the subproblem it gives with the claim's exactly, so it relies on this.
 
 ### 12.8 The dynamic interface
 
@@ -2000,7 +2020,8 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
 - **The incumbent is verified in the original space.** Its integer variables are first rounded to
   integers. The verifier then checks every row and cone at the accuracy preset (§6.6), the
   variable bounds `lower ≤ x ≤ upper`, which `MixedProblem` keeps beside the rows (§13.2), at the
-  same preset, and every SOS set, semi-continuous variable and disjunction exactly given the
+  same preset (for a semi-continuous or semi-integer variable, `x = 0` also passes, since its
+  bounds are those of `l ≤ x ≤ u`), and every SOS set, semi-continuous variable and disjunction exactly given the
   rounded values. Before an
   incumbent is accepted, it is **polished**: the integer variables are fixed at their rounded values
   and the continuous problem is solved again. That solution is verified like any continuous outcome.
@@ -2049,7 +2070,8 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
       part) rounded up until the membership test, in `+`, `−`, `×` and `sqrt` with outward
       rounding, succeeds.
     - `Psd`: `y = z̃_b + (δ + η)I`, from a Cholesky of `z̃_b + δI` with backward-error bound `η`, as
-      for `P` above, so `d̄_b = (δ + η)√k` for a `k × k` block.
+      for `P` above, so `d̄_b = (δ + η)√k` for a `k × k` block. If the factorization fails, the
+      block has no `d̄_b`, and the bound is `WithinTolerance`, as for `P`.
     - `Exponential`, `Power` and `GenPower`: membership needs outward-rounded `exp`, `log` and `pow`,
       which M17.2's per-platform `libm` error table gives. `y` is `ỹ` moved inward along the cone's
       interior direction until that evaluation proves membership. Before M17.2 these blocks have no
@@ -2444,7 +2466,8 @@ point prove nothing there.
   - **Dual:** with `x̄` the projection of `x` onto `dom g` and `w = −∇f(x̄)`, two tests. Dual
     feasibility: `dist(w, dom g*)` against `ε_abs + ε_rel·‖∇f(x̄)‖∞`. Complementarity: the
     Fenchel–Young gap `g(x̄) + g*(v) − ⟨v, x̄⟩ ≥ 0` at `v = Π_{dom g*}(w)`, against `ε_abs + ε_rel`
-    times the largest magnitude of its three terms; for a separable `g`, coordinate by
+    times the largest magnitude of its three terms, where a product with a factor exactly zero
+    is zero even beside an infinite bound, never `0 · ∞`; for a separable `g`, coordinate by
     coordinate, so a large coordinate cannot hide a small one. The gap is zero exactly when
     `v ∈ ∂g(x̄)`. Every `Simple` term of §9.4 gives `g*` and the projection onto `dom g*` beside
     its `prox`: in closed form for the norms, the elastic net, boxes, simplices and balls (the
@@ -2487,10 +2510,16 @@ point prove nothing there.
   is optimal for the convex subproblem linearized at itself. `Nesterov.Verify` imports no solver
   (§2.6 rule 4), so it does not re-solve that subproblem. The claim carries the subproblem in (P)'s
   form with its primal and dual points, and the verifier does not trust it to be the right
-  subproblem. The claim also carries the parameter map that `compile` built from the model
-  (§12.7), whose convex parts `f₀, fᵢ` are the model's. The verifier computes `αᵢ, γᵢ` from the
-  subtracted parts' values and subgradients at the point, through §14.3, applies the map to them,
-  and requires the claim's `(P)` to equal the result. It then checks, at the accuracy preset: the
+  subproblem, nor the parameter map behind it: the claim carries no map. The verifier rebuilds the
+  map from the model itself through `Nesterov.Expr.Param` (§12.7), which is not a solver, presolve
+  or scaling module, so rule 4 of §2.6 allows the import; the convex parts `f₀, fᵢ` in it are then
+  the model's by construction. It computes `αᵢ, γᵢ` from the subtracted parts' values and
+  subgradients at the point, through §14.3, applies the rebuilt map to them, and requires the
+  claim's `(P)` to equal the result exactly, which `compile`'s determinism (§12.7) makes
+  meaningful. The point the claim reports is therefore the
+  linearization point `x_k` of the final subproblem, not that subproblem's solution, which differs
+  from `x_k` by up to the tolerance and would rebuild a different `(P)`. It then checks, at the
+  accuracy preset: the
   claim's primal point restricted to the model's variable columns is the point itself; every
   penalty slack of [Lipp16] is zero; the point is feasible for the original constraints, through
   §14.3 for the scalar ones and as conic rows of the rebuilt subproblem for the conic-only

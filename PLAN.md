@@ -706,13 +706,17 @@ and `10⁴`, as pinned in M7.1, solved to gradient tolerance (§18).
 
 ### M7.9 Newton with equality constraints
 
-- The infeasible-start Newton method of [BV ch. 10] for `min f(x)` subject to `Ax = b`: the KKT step
-  through M1.7's quasidefinite LDLᵀ, and backtracking on the residual norm.
+- Newton's method for `min f(x)` subject to `Ax = b` with `f` convex (§9.2): first a least-squares
+  phase, `min ½‖Ax − b‖²` through the regularized augmented system and M1.7's quasidefinite LDLᵀ
+  with iterative refinement, then feasible-start Newton [BV ch. 10] from that point, the KKT step
+  through M1.7, and backtracking on `f`. The inertia of each factorization is checked against
+  `(n, m, 0)`, and a wrong inertia is a reported failure.
 - Internal to `Nesterov.Solver.Smooth`, with no public entry point until M16.2 (§9.2); no import of
   M8.1's solver (§2.6 rule 3).
-- Tests, on the internal module: a quadratic is solved in one step; `Ax = b` holds to rounding
-  after the first full step; an inconsistent `Ax = b` ends at the least-squares point, where
-  `Aᵀ(Ax − b) = 0` to rounding.
+- Tests, on the internal module: a quadratic is solved in one Newton step after the least-squares
+  phase; `Ax = b` holds to rounding after that phase; an inconsistent `Ax = b`, including the
+  rank-deficient `x = 1, x = 2`, ends at the least-squares point, where `Aᵀ(Ax − b) = 0` to
+  rounding, without entering the Newton phase; a nonconvex `f` gives the inertia failure.
 
 ### M7.10 L-BFGS-B
 
@@ -764,13 +768,15 @@ Exit: each beats the general solver on its structure in the benchmarks (§18).
 ### M8.3 Nonnegative least squares
 
 - The active-set method of [LawsonHanson], with the least-squares subproblems through M8.2,
-  updated as the passive set changes; the result verified as a QP outcome (§6.6).
+  updated as the passive set changes; the result verified as a QP outcome (§6.6); `c = 0`, as for
+  M8.2 (a `c ≠ 0` claim, which only a solver the user names can bring, is refused).
 - Tests: agreement with M3 on random problems, including degenerate ones with zero and duplicate
   columns; the benchmark row of M8.7.
 
 ### M8.4 Lasso and elastic net
 
-- Coordinate descent with active-set cycling and screening [Glmnet]; a regularization path.
+- Coordinate descent with active-set cycling and screening [Glmnet]; a regularization path. A pure
+  lasso with `c ≠ 0` is refused, as in M8.2; an elastic net takes any `c` (§11.3, rule 3).
 - Paths on the [LIBSVM] regression datasets (M7.12), against M3 at sampled values of the penalty.
 
 ### M8.5 Dual active set
@@ -882,7 +888,8 @@ Exit: §16.5 passes; the continuous [CVXPYBench] problems match CVXPY's objectiv
   `ParamError` for a
   `NaN`, an infinity and a negative value given to a `'NonNeg` parameter, with nothing solved.
 - The affine parameter map as `Nesterov.Expr.Param` over the untyped term, parameters as numbered
-  leaves (D27), so that M19.2 can use it without the typed layer.
+  leaves (D27), so that M19.2 can use it without the typed layer. `compile` is deterministic
+  (§12.7), with a test that compiling one model twice gives bit-identical maps.
 
 ### M9.13 The CVXPY benchmark problems
 
@@ -908,8 +915,9 @@ set (§18).
 ### M10.3 Selection
 
 - `plan` with the rules of §11.3, reasons, `explain`; the golden table of plans (§16.4), with rows
-  for rule 3's guards: constrained least squares, NNLS with `c ≠ 0`, and a constrained lasso each
-  fall through to the general rules, keeping `structure`.
+  for rule 3's guards: constrained least squares, NNLS with `c ≠ 0`, a lasso with `c ≠ 0` and a
+  constrained lasso each fall through to the general rules, keeping `structure`, and an
+  equality-only least-squares problem with `c ≠ 0` goes to rule 2's linear solve.
 
 ### M10.4 Thresholds
 
@@ -1043,8 +1051,8 @@ worse than half of HiGHS's (§18).
 ### M13.2 The incumbent verifier
 
 - In `Nesterov.Verify`: rounding with the integrality tolerance, then rows, cones and
-  `MixedProblem`'s variable bounds at the preset, and SOS and semi-continuous conditions exactly
-  (§13.3). Disjunctions follow in M14.3.
+  `MixedProblem`'s variable bounds at the preset (`x = 0` passing for a semi-continuous variable),
+  and SOS and semi-continuous conditions exactly (§13.3). Disjunctions follow in M14.3.
 - The exact check behind `Unbounded`: the ray rounded to rationals and checked in rational
   arithmetic, rows and the bounds' recession cone both, and refused for problems with SOS sets,
   semi-continuous variables or disjunctions (§13.3).
@@ -1126,7 +1134,10 @@ worse than half of HiGHS's (§18).
   factorization fails. A property on random near-singular `P`: whenever the proof succeeds, `P + εI`
   is positive semidefinite, checked by an exact rational LDLᵀ.
 - Tests: `min ½x² − x` over `x ∈ [1, 1]` gives a `Safe` bound equal to `−0.5` up to rounding;
-  `min ½x₁² + x₂` with `x₂` free and `x₂ ≥ x₁ − 1` gives a finite bound; the
+  `min ½x₁² + x₂` with `x₁ ∈ [−1, 1]`, `x₂ ∈ [−10¹⁰, 10¹⁰]` and `x₂ ≥ x₁ − 1` gives a `Safe`
+  bound within `10⁻⁶` of `−1.5`, which fails if the `½ε` term is not restricted to `S` (it would
+  add about `ε·10²⁰/2`); the same problem with `x₂` free gives a finite `WithinTolerance` bound
+  through the free-variable fallback; the
   brute-force property of §13.9 on random convex MIQPs, with the bound never above the optimum.
 - The convex MIQP instances of QPLIB in `bench/PINS`, read by M3.7's `.qplib` converter, extended
   here to integer and binary variables into a `MixedProblem` (DESIGN §17.2).
@@ -1232,14 +1243,17 @@ StRD nonlinear regression problem from both starts with at least as many correct
   test by the inertia of the unregularized KKT matrix over the equalities and strongly active
   inequalities through M1.13, required to be exactly `(n, m_A, 0)`; a weakly active inequality
   gives `FirstOrder` (§14.4).
-- The check behind `Critical` (§14.4), without a solver: the claim's subproblem rebuilt from its
-  compiled parameter map at the point and compared, the point equal to the subproblem's variable
+- The check behind `Critical` (§14.4), without a solver: the parameter map rebuilt from the model
+  through `Nesterov.Expr.Param`, the subproblem it gives at the point compared exactly with the
+  claim's, the point equal to the subproblem's variable
   columns, the penalty slacks zero, original-space feasibility, and §6.6's conic KKT tests on the
   subproblem's primal–dual pair. M19.2 produces the claim. Tests: a claim whose subproblem has a
-  different convex part, or a nonzero penalty slack, is rejected.
-- `minimizeLocal` on a `Nonlinear` whose rows are all linear equalities uses M7.9's method (§9.2);
-  tests that its result passes the row KKT tests and that an inconsistent `Ax = b` is
-  `LocallyInfeasible`.
+  different convex part, or a nonzero penalty slack, is rejected; so is a subproblem compiled from
+  a model with a different convex part, which agrees with its own map but not with the model's.
+- `minimizeLocal` on a `Nonlinear` whose rows are all linear equalities, whose variables have no
+  finite bounds and whose `f` is known convex uses M7.9's method (§9.2); tests that its result
+  passes the row KKT tests, that an inconsistent `Ax = b` is `LocallyInfeasible`, and that the same
+  rows with a finite bound, or with a nonconvex `f`, go to another local solver.
 - Tests: the hand-built points of §14.12, including a saddle point that passes first order only;
   `min_{x ≥ 0} −½x²` at `(0, 0)`, a maximum with a weakly active bound, and `min −x₁² + x₂²` with
   the duplicate rows `x₂ = 0`, `2x₂ = 0`, both `FirstOrder`, never `SecondOrder`.
@@ -1431,8 +1445,8 @@ simplex beats the dual simplex on the [DIMACS1] set of §17.2 (§18).
   §14.7, with a test that the subproblem compiles without `NotDpp`; `Invalid` for a conic-only
   construct on a subtracted side; the penalty variant with a growing weight [Lipp16]; the start from
   `startAt` or from the seeded draw, with a test that circle packing does not stall at its first
-  step; `LocallyOptimal Critical`, with the claim carrying the final subproblem, its compiled
-  parameter map and its primal–dual pair for M16.2's check; `minimizeDC` takes `Query 'NoDuals`.
+  step; `LocallyOptimal Critical` at the final linearization point `x_k`, with the claim carrying
+  the final subproblem and its primal–dual pair, but no parameter map, for M16.2's check; `minimizeDC` takes `Query 'NoDuals`.
 - The examples of [ShenDCCP] and [Lipp16] (circle packing, boolean least squares, phase retrieval,
   and the others they report), written from the papers only, never from DCCP's GPL source (§22.3).
 
