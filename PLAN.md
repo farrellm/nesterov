@@ -288,17 +288,25 @@ rejects perturbed ones (§18).
   compensated (§6.6). `Zero`, `NonNeg` and `Box` `v` rows tested one row at a time; a
   certificate's `NonNeg` rows and one-sided `Box` `v` rows clamped onto `K*` before the tests; then
   one pass of snapping, entries of a failing column or row whose share of `bᵀz` or `qᵀx` is below
-  `ε_inf`, and renormalization, the tests applied unchanged to the result, which is reported; a
+  `ε_inf` (a `Box` `v` row's share counted through `z_t`, which is lowered with it; a non-scalar
+  cone block zeroed whole when its share is below `ε_inf`; dual snapping also on failing
+  non-scalar blocks), and renormalization, the tests applied unchanged to the result, which is
+  reported; a
   `Box` block's `t`-row inequality tested in the units of `bᵀz`, whatever `z_t` the claim carries.
 - Tests of snapping (§6.6), on certificates with the small positive entries an interior-point method
   leaves: `x₁ = 1, x₁ = 2, x₂ ≥ 0` (primal); `min −x₂` subject to `x₁ + x₃ = 1, x ≥ 0`, and
-  `min ½x₁² − x₂` subject to `x ≥ 0` (dual); a dual certificate with `xⱼ = −10⁻¹⁶` on a bound row.
-  Each fails without snapping and passes with it. A vector that is not a certificate, with a failing
-  column whose entries carry the separation (`|bᵢzᵢ|` above the threshold), still fails, and
-  snapping one entry of a `SecondOrder` block out of `K*` is caught by the block test. Snapping is
+  `min ½x₁² − x₂` subject to `x ≥ 0` (dual); a dual certificate with `xⱼ = −10⁻¹⁶` on a bound row;
+  the three cases of §6.6 that snapping entry by entry would miss: `x₁ = −1` with `x₁ ≥ 0, x₂ ≥ 10`
+  as one `Box` block (primal), `(x₁, 1, −1) ∈ K_exp` with `(x₂, 1, 2) ∈ K_exp` (primal), and
+  `min −x₂` subject to `‖x₁ − 2‖₂ ≤ 1, x₂ ≥ 0` (dual). Each fails without snapping and passes with
+  it. A vector that is not a certificate, with a failing column whose entries carry the separation
+  (`|bᵢzᵢ|` above the threshold), still fails, and snapping one entry of a `SecondOrder` block
+  that carries separation out of `K*` is caught by the block test. Snapping is
   unchanged by the `2⁴⁰` scalings below.
-- `verify` takes a `Claim 'Original` and is the only function that returns an `Outcome`; it builds
-  the outcome from exactly the values it measured, not from solver state (§6.6, §3.7, §15.2).
+- `verify` takes a `Claim 'Original` and is the only function that returns an `Outcome` with a
+  point or certificate; it builds the outcome from exactly the values it measured, not from solver
+  state (§6.6, §3.7, §15.2). `refused :: SetupError -> Outcome` gives the point-free `Refused` for
+  a named solver whose `setup` refuses (§5.4).
 - Tests: hand-computed cases; exact rational recomputation on small problems (§16.2); the two
   `2⁴⁰`-scaled certificates of §6.6 (a row-scaled dual ray, a column-scaled primal certificate)
   accepted, and their unscaled versions accepted with the same verdict; a layering
@@ -676,7 +684,9 @@ and `10⁴`, as pinned in M7.1, solved to gradient tolerance (§18).
   a box are the bound KKT conditions; M7.11 extends it to the other `Simple` terms, each with its
   `g*` and projection onto `dom g*`, and M8.6 adds the simplex and ball projections it needs. Tests:
   the maximum of `10⁹x` on `[0, 10]` is rejected at `High`; `x = 10⁻¹⁶` on `min_{[0,10]} 0.5x`
-  is accepted.
+  is accepted; the box's complementarity is tested directly, against `ε_abs` and the rounding of
+  `x̄ᵢ − lᵢ` only, so the maximum `x = 10¹⁰ + 2` of `½(x − 10¹⁰)²` on `[10¹⁰ + 1, 10¹⁰ + 2]` is
+  rejected at `High`.
 - `OutOfDomain` treated as a failed trial by every line search, and a NaN from a user's oracle read
   as `OutOfDomain` (§5.2), each with a test.
 
@@ -707,8 +717,9 @@ and `10⁴`, as pinned in M7.1, solved to gradient tolerance (§18).
 ### M7.9 Newton with equality constraints
 
 - Newton's method for `min f(x)` subject to `Ax = b` with `f` convex (§9.2): first a least-squares
-  phase, `min ½‖Ax − b‖²` through the regularized augmented system and M1.7's quasidefinite LDLᵀ
-  with iterative refinement, then feasible-start Newton [BV ch. 10] from that point, the KKT step
+  phase from the start `x₀`, `[[δI, Aᵀ], [A, −I]] [Δx; −r] = [0; b − Ax₀]` through M1.7's
+  quasidefinite LDLᵀ with iterative refinement toward `δ = 0`, then feasible-start Newton
+  [BV ch. 10] from `x₀ + Δx`, or `Stopped` there if `f` is `OutOfDomain` at it, the KKT step
   through M1.7, and backtracking on `f`. The inertia of each factorization is checked against
   `(n, m, 0)`, and a wrong inertia is a reported failure.
 - Internal to `Nesterov.Solver.Smooth`, with no public entry point until M16.2 (§9.2); no import of
@@ -716,7 +727,9 @@ and `10⁴`, as pinned in M7.1, solved to gradient tolerance (§18).
 - Tests, on the internal module: a quadratic is solved in one Newton step after the least-squares
   phase; `Ax = b` holds to rounding after that phase; an inconsistent `Ax = b`, including the
   rank-deficient `x = 1, x = 2`, ends at the least-squares point, where `Aᵀ(Ax − b) = 0` to
-  rounding, without entering the Newton phase; a nonconvex `f` gives the inertia failure.
+  rounding, without entering the Newton phase; a feasible `x₀` is kept by that phase; the inertia
+  `(n, m, 0)` holds for `m < n`, `m > n` and rank-deficient `A`; a nonconvex `f` gives the inertia
+  failure.
 
 ### M7.10 L-BFGS-B
 
@@ -733,7 +746,10 @@ and `10⁴`, as pinned in M7.1, solved to gradient tolerance (§18).
   the simplex and ball projections from M8.6.
 - With each term, its conjugate `g*` and the projection onto `dom g*`, in closed form or, for the
   cone indicators, through §5.3's projections; `Nesterov.Verify`'s first-order test for `f + g`
-  (§14.4) extended from M7.4's box to every `Simple` term. Tests, for each term: a point that is
+  (§14.4) extended from M7.4's box to every `Simple` term, the gap's three terms taken in the
+  term's centred coordinates (`y = x̄ − c` for a translated term). Tests, for each term: the term
+  translated by `c = 10¹⁰` gives the same verdict as untranslated, at points whose
+  translation is exact in `Double`; a point that is
   not stationary fails; a point within rounding of a minimizer at a kink or on the boundary of
   `dom g` passes (`x = 10⁻¹⁵` on `½(x − 0.5)² + |x|`).
 
@@ -762,7 +778,8 @@ Exit: each beats the general solver on its structure in the benchmarks (§18).
 - Sparse least squares on `(D, y)` from the `Problem`'s `structure` (DESIGN §5.1), through the
   augmented system, QR or the normal equations, chosen by symbolic cost and by `D`'s estimated
   condition; LSMR for operators; equality constraints and a Tikhonov term; `c = 0`, which rule 3
-  of §11.3 guarantees (a `c ≠ 0` claim is refused, never solved as `c = 0`). In
+  of §11.3 guarantees (a `c ≠ 0` claim is refused, never solved as `c = 0`: naming the solver on
+  one gives `Refused`, §5.4, with a test). In
   `Nesterov.Solver.LeastSquares.**`, which M8.3 and M8.4 share (DESIGN §2.6 rule 3).
 
 ### M8.3 Nonnegative least squares
@@ -776,7 +793,9 @@ Exit: each beats the general solver on its structure in the benchmarks (§18).
 ### M8.4 Lasso and elastic net
 
 - Coordinate descent with active-set cycling and screening [Glmnet]; a regularization path. A pure
-  lasso with `c ≠ 0` is refused, as in M8.2; an elastic net takes any `c` (§11.3, rule 3).
+  lasso with `c ≠ 0` is refused, as in M8.2; an elastic net takes any `c` on the variables its
+  `λ₂` covers, and one with `cⱼ ≠ 0` on an
+  uncovered variable is refused (§11.3, rule 3).
 - Paths on the [LIBSVM] regression datasets (M7.12), against M3 at sampled values of the penalty.
 
 ### M8.5 Dual active set
@@ -1164,9 +1183,11 @@ MIP problems match (§18).
 
 - The interior-point method as a node solver for conic relaxations, with infeasible nodes closed by
   its certificates [Bonmin08].
-- `d̄_b` for `Psd` blocks (§13.3): `z̃_b + (δ + η)I` proved positive semidefinite by a Cholesky with
-  M13.10's backward-error bound. Property: the M13.3 conic-correction property with `Psd`
-  blocks.
+- `d̄_b` for `Psd` blocks (§13.3): the projection `ỹ` of `z̃_b`, and `ỹ + (δ + η)I` proved positive
+  semidefinite by a Cholesky with M13.10's backward-error bound, `δ` above `η` and the projection's
+  rounding. Property: the M13.3 conic-correction property with `Psd` blocks, including dual blocks
+  pushed outside `Psd` by `O(1)`, whose bound must come from the correction, not from
+  `WithinTolerance`.
 
 ### M14.2 Outer approximation
 
@@ -1184,7 +1205,7 @@ MIP problems match (§18).
 ### M14.4 `MixedModel`
 
 - `intVar`, `boolVar`, `semiCont`, `sos1`, `sos2`, `disjunction`, `implies`, `liftModel`,
-  `solveMixed` with `Query 'NoDuals`, `MixedModelOutcome` (§13.7), with should-not-compile fixtures
+  `solveMixed` with `Query 'NoDuals`, `MixedModelOutcome` (§13.7) with `Invalid`, with should-not-compile fixtures
   for integer constructs in `Model`, for `dual` in `MixedModel`, and for `dual` on a handle lifted
   by `liftModel` (§12.6, §15.11).
 - `compileMixed` and `resolveMixedWith` (§13.7), with the DPP and assignment checks of M9.12; a
@@ -1243,17 +1264,15 @@ StRD nonlinear regression problem from both starts with at least as many correct
   test by the inertia of the unregularized KKT matrix over the equalities and strongly active
   inequalities through M1.13, required to be exactly `(n, m_A, 0)`; a weakly active inequality
   gives `FirstOrder` (§14.4).
-- The check behind `Critical` (§14.4), without a solver: the parameter map rebuilt from the model
-  through `Nesterov.Expr.Param`, the subproblem it gives at the point compared exactly with the
-  claim's, the point equal to the subproblem's variable
-  columns, the penalty slacks zero, original-space feasibility, and §6.6's conic KKT tests on the
-  subproblem's primal–dual pair. M19.2 produces the claim. Tests: a claim whose subproblem has a
-  different convex part, or a nonzero penalty slack, is rejected; so is a subproblem compiled from
-  a model with a different convex part, which agrees with its own map but not with the model's.
-- `minimizeLocal` on a `Nonlinear` whose rows are all linear equalities, whose variables have no
-  finite bounds and whose `f` is known convex uses M7.9's method (§9.2); tests that its result
-  passes the row KKT tests, that an inconsistent `Ax = b` is `LocallyInfeasible`, and that the same
-  rows with a finite bound, or with a nonconvex `f`, go to another local solver.
+- `Critical` is declared in `Order` here; its check is M19.2's, since it needs M9.12 and M17's
+  derivatives, which would tie M16 to M17.
+- `Nonlinear`'s `structure` field (§14.2), declaring linear rows `(A, b)` and a convex `f`;
+  `mkNonlinear` checks declared rows against the oracle at the start point. `minimizeLocal` on a
+  `Nonlinear` that declares both, has a `hessian`, has only equality rows and has no finite
+  variable bounds uses M7.9's method (§9.2); tests that its result passes the row KKT tests, that
+  an inconsistent `Ax = b` is `LocallyInfeasible`, that the same rows with a finite bound or
+  without the declarations go to another local solver, and that a nonconvex `f` declared convex
+  is a reported failure.
 - Tests: the hand-built points of §14.12, including a saddle point that passes first order only;
   `min_{x ≥ 0} −½x²` at `(0, 0)`, a maximum with a weakly active bound, and `min −x₁² + x₂²` with
   the duplicate rows `x₂ = 0`, `2x₂ = 0`, both `FirstOrder`, never `SecondOrder`.
@@ -1271,7 +1290,8 @@ StRD nonlinear regression problem from both starts with at least as many correct
 ### M16.5 Least-squares form and Levenberg–Marquardt
 
 - `Residuals`, `Loss`, `mkResiduals` and `minimizeLsq` (§14.2, §14.10); Levenberg–Marquardt with
-  Moré's scaling [More78], with steps through M8.2's sparse least squares or LSMR; results verified
+  Moré's scaling [More78], with steps through M8.2's sparse least squares, or LSMR on `J` as an
+  operator past the memory budget; results verified
   as a bounds-only `Nonlinear` through M16.2.
 
 ### M16.6 Robust losses and geodesic acceleration
@@ -1339,7 +1359,8 @@ met by benchmark (§18).
   `intVariable` waits for M23.3, because only spatial branch and bound can solve it.
 - A test that `linear`'s own operators work on `V3 (NExpr m Identity)`, from `unpackN` of an
   `nlVariable` back through `packN` into `(<=.)` and `nvalue`; a test that `startAtN` sets the start
-  of a local solve.
+  of a local solve, and that `startAtN` on a non-variable, twice on one variable, or with a NaN or
+  infinite value gives `NLModelOutcome`'s `Invalid`.
 - Conic-only leaves recorded in the graph; a test that a nonconvex model with a `psdVar` or a
   `lambdaMax` from `liftDCP` plans as `Unsupported`, naming the construct, while the same
   construct in a DCP model goes to the convex core (§14.10), also when the user names a local
@@ -1445,8 +1466,19 @@ simplex beats the dual simplex on the [DIMACS1] set of §17.2 (§18).
   §14.7, with a test that the subproblem compiles without `NotDpp`; `Invalid` for a conic-only
   construct on a subtracted side; the penalty variant with a growing weight [Lipp16]; the start from
   `startAt` or from the seeded draw, with a test that circle packing does not stall at its first
-  step; `LocallyOptimal Critical` at the final linearization point `x_k`, with the claim carrying
-  the final subproblem and its primal–dual pair, but no parameter map, for M16.2's check; `minimizeDC` takes `Query 'NoDuals`.
+  step; the penalty weight `τ_k` as a `'NonNeg` parameter beside `αᵢ` and `γᵢ`; `LocallyOptimal
+  Critical` at the final linearization point `x_k`, with the claim carrying the final subproblem,
+  its primal–dual pair and `τ_k`, but no parameter map; `minimizeDC` takes `Query 'NoDuals`.
+- The check behind `Critical` in `Nesterov.Verify` (§14.4), without a solver: the parameter map
+  rebuilt from the model through `Nesterov.Expr.Param`, `αᵢ, γᵢ` through M17.1–M17.3 and the
+  claim's `τ_k > 0`, the subproblem it gives at the point compared exactly with the claim's, the
+  point equal to the subproblem's variable columns to the tolerance, the penalty slacks zero,
+  original-space feasibility, with conic-only rows evaluated at the point (zero slacks, the claim's
+  auxiliary columns), and §6.6's conic KKT tests on the subproblem's primal–dual pair. Tests: a
+  claim whose subproblem has a different convex part, a nonzero penalty slack, or `τ_k ≤ 0` is
+  rejected; so is a subproblem compiled from a model with a different convex part, which agrees
+  with its own map but not with the model's; a claim whose `τ_k` differs from the one in its
+  subproblem is rejected by the exact comparison.
 - The examples of [ShenDCCP] and [Lipp16] (circle packing, boolean least squares, phase retrieval,
   and the others they report), written from the papers only, never from DCCP's GPL source (§22.3).
 
