@@ -903,7 +903,9 @@ ADMM's `σI + ρAᵀA` and the matrix-free methods never factor `P` at all. And 
    reciprocal pivot adds two roundings, so `γ_{c+2}` takes the place of `γ_{n+1}`. The test
    succeeds when `P_SS` is positive semidefinite (singular included) and fails when
    `λ_min(H) < −2δ`; between the two it may do either, so a pass proves
-   `P_SS ⪰ −2δ·diag(P_SS)`, convexity up to a rounding-sized relative change of `P`'s diagonal.
+   `P_SS ⪰ −2δ·diag(P_SS)`, convexity up to a relative change of `2δ` in `P`'s diagonal. Test 3
+   runs only when `δ ≤ 10⁻⁸`, the `ε` of `High` (§6.6), and the result is `Unproved` otherwise
+   (below).
 
 The theorems exclude underflow and overflow, so test 3 factors a scaled copy: entry `(i, j)` of
 `P_SS` times `2^(−eᵢ−eⱼ)`, applied as one exponent change, with `eᵢ` chosen so that the scaled
@@ -911,6 +913,18 @@ diagonal lies in `[½, 2)`. This is exact except for an entry that underflows, w
 negligible beside `δ`. An entry that overflows has `|Hᵢⱼ| > 1`, which no positive semidefinite matrix
 allows, so it is `Nonconvex`. Without the scaling, the singular but convex `10⁻²⁹⁵ · [[1, 1], [1, 1]]`
 is refused, because the reciprocal of its second pivot overflows.
+
+**When the shift is too large.** `δ` grows with `c · n_S`, not with the nonzeros of `L`, so a large
+`P` with one dense row can make it too large to prove anything useful. An arrow matrix with
+`n = 10⁶` and a unit diagonal has `δ ≈ 2.2·10⁻⁴`. With last-row entries that give
+`λ_min(P) = −2·10⁻⁴` it would pass test 3, and `x = 0` would be reported `Solved` for
+`min ½xᵀPx`, which is unbounded below. So above the limit `δ ≤ 10⁻⁸`, which is
+`(c + 2) · n_S` of about `4.5·10⁷`, test 3 is not run, and `P` is `Unproved`. The limit is a fixed
+constant, not a setting, and does not follow the accuracy preset, so a verdict never changes with the
+tolerances. It is well inside the range where the error bound is valid. A dense `P` stays under it up
+to `n_S` of about 6,700. `c` and `n_S` come from the symbolic analysis, so the limit is checked before
+any numeric work. A bound taken entry by entry from the row counts might give a smaller `δ` and prove
+more matrices, but it needs its own derivation.
 
 **A `P` that was multiplied out.** `δ` covers the rounding of the factorization, not rounding already
 in `P`. A caller who forms `DᵀD` in `Double` from a `D` with `m` rows puts an error of up to about
@@ -939,33 +953,39 @@ to `lsq`. So a builder that knows `P` as a sum of squares passes the terms, `squ
 `ProblemData` in place of `P`. `mkProblem` checks that every weight is finite and nonnegative, a
 `ProblemError` otherwise, and forms `P` from the terms, so the two cannot disagree. A `PsdMatrix` is
 abstract, and only `psdMatrix :: SymCsc -> Maybe PsdMatrix` in `Nesterov.Convexity` makes one, by the
-three tests above. A `Problem` with `squares` is therefore convex by construction and skips the test,
-as with `leastSquares`, at any memory budget. This does not rest on the canonicalizer: a wrong term
-from it gives the wrong problem, never a nonconvex one that is called convex. Only the front end and
-the verifier read `squares`, both on the original problem, so the transformations of §6.5 drop it.
-The stored `P` is still rounded, so §13.3's safe bounds, which need a proof about the stored matrix,
-keep their own factorization.
+three tests above; it gives `Nothing` when they return `Unproved` too. A `Problem` with `squares` is
+therefore convex by construction and skips the test, as with `leastSquares`, at any memory budget.
+This does not rest on the canonicalizer: a wrong term from it gives the wrong problem, never a
+nonconvex one that is called convex. Only the front end and the verifier read `squares`, both on the
+original problem, so the transformations of §6.5 drop it. The stored `P` is still rounded, so
+§13.3's safe bounds, which need a proof about the stored matrix, keep their own factorization.
 
 **Over the memory budget.** Rule 9 of §11.3 picks an indirect method because a factorization does
 not fit, and test 3 must not then exhaust the memory that the plan saved. So the field, a
-`ConvexityTest`, has two lazy parts: the size of the factor `L` that the symbolic analysis of `P_SS`
-predicts, which takes memory proportional to the nonzeros of `P`, and the verdict of `convexity`.
-Every reader goes through `convexityWithin :: MemoryBudget -> Problem space -> Convexity`, with
+`ConvexityTest`, has two parts, each its own lazy field, so that reading the first does not run the
+second: the size of the factor `L` and its largest row count `c`, which the symbolic analysis of
+`P_SS` predicts in memory proportional to the nonzeros of `P`, and the verdict of `convexity`. Every
+reader goes through `convexityWithin :: MemoryBudget -> Problem space -> Convexity`, with
 
 ```haskell
-data Convexity = Convex | Nonconvex | Unproved Bytes    -- the predicted size of the factor
+data Convexity = Convex | Nonconvex | Unproved WhyUnproved
+data WhyUnproved
+  = FactorOverBudget Bytes    -- the predicted size of the factor
+  | ShiftTooLarge Double      -- δ, above the limit of test 3
 ```
 
 Tests 1 and 2 need no factor and always run, so they still find `Nonconvex`. Test 3 runs only when
-the predicted size is within the budget of the `Settings` (§11.4), and the result is `Unproved`
-otherwise. The answer depends on the budget and the data, never on what was evaluated before.
-`Unproved` does not stop the solve: the solver runs, certificates are returned as usual, since they
-do not need convexity, and a point that passes every other test is `Stopped ConvexityUnproved`
-(§5.4) with the point as its `BestIterate`, never `Solved` (D19). The `Report` warns before the
-solve, with the predicted size, and names the two remedies: a larger budget, or the least-squares
-form (`lsq`) or `squares`, whose `structure` proves convexity without a factorization. A
-mixed-integer search cannot prune without `Solved` relaxations, so there `Unproved` is `unsolved
-(Unsupported reason)` (§13.3) before the first node.
+`δ` is within its limit, `Unproved (ShiftTooLarge δ)` otherwise, and the predicted size is within
+the budget of the `Settings` (§11.4), `Unproved (FactorOverBudget size)` otherwise. The limit on `δ`
+is checked first, since no budget lifts it. The answer depends on the budget and the data, never on
+what was evaluated before. `Unproved` does not stop the solve: the solver runs, certificates are
+returned as usual, since they do not need convexity, and a point that passes every other test is
+`Stopped ConvexityUnproved` (§5.4) with the point as its `BestIterate`, never `Solved` (D19). The
+`Report` warns before the solve, with the reason and its number, and names the remedies: a larger
+budget, for `FactorOverBudget` only, and for either reason the least-squares form (`lsq`) or
+`squares`, whose `structure` proves convexity without a factorization. A mixed-integer search cannot
+prune without `Solved` relaxations, so there `Unproved` is `unsolved (Unsupported reason)` (§13.3)
+before the first node.
 
 Convenience constructors build (P) from the common forms. They are the only place those forms
 exist.
@@ -1118,8 +1138,8 @@ data StopReason = IterationLimit | TimeLimit | Cancelled | Stalled Indication
 - `NotConvex` means the verifier was given a point for a `P` that fails the convexity test of §5.1.
   The front end tests before setup and gives `Refused` instead, since it has no point.
   `ConvexityUnproved` means it was not run to the end, because the factorization it needs is over
-  the memory budget: the point passed every other test of §6.6, and its `Measures` say so, but
-  nothing proves that it is optimal.
+  the memory budget or its shift would be too large to prove convexity: the point passed every other
+  test of §6.6, and its `Measures` say so, but nothing proves that it is optimal.
 - `NodeLimit`, `MinimumWidth` and `UnboundedRelaxation` end a search (§13.5, §14.8). `MinimumWidth`
   means every open node is too narrow to branch on further, and `UnboundedRelaxation` that the
   relaxation is unbounded in a direction that no branching removes. `Unsupported` carries the plan's
@@ -1294,7 +1314,7 @@ and a point is `Solved` only if, in addition, the problem's `convex` field (§5.
 positive semidefinite. These tests alone do not imply it: on `minimize −½x² + x` subject to `x ≥ 0`,
 the point `(x, s, z) = (0, 0, 1)` passes all of them exactly, and the infimum is `−∞`. A point that
 passes them with a nonconvex `P` is `Stopped NotConvex`, with the point as its `BestIterate`, and
-one whose `P` is `Unproved` within the memory budget (§5.1) is `Stopped ConvexityUnproved`.
+one whose `P` is `Unproved` (§5.1) is `Stopped ConvexityUnproved`.
 
 Certificates are tested relative to the magnitudes of the terms they cancel, entry by entry and
 block by block, with `ε_inf` the preset's `ε`. A primal infeasibility certificate `z` must satisfy
@@ -1451,8 +1471,11 @@ The left sides are computed with compensated summation, so their own rounding is
   wrong in the report is caught (§3.7), and no `Outcome` exists before a measurement (§15.2). The
   front end returns the `Report` beside the outcome, in a `Result` (§5.4), because the report is not
   evidence.
-- The verifier shares no code with the solvers beyond the matrix–vector product and the cone
-  distance (§2.6 rule 4), and it is the most heavily tested module in the library.
+- For the tests above, the verifier shares no code with the solvers beyond the matrix–vector product
+  and the cone distance (§2.6 rule 4), and it is the most heavily tested module in the library. The
+  convexity test (§5.1) also shares the ordering and the LDLᵀ of §4.2 and §4.3 with them, so an
+  error there could reach both; its verdicts are therefore checked against exact rational
+  arithmetic (PLAN M2.4).
 
 ### 6.7 Set-backs and fallback
 
@@ -1790,8 +1813,11 @@ then choose its node solver (§13.6). Rules, first match first:
 A session is planned once, at `withSession`, before any solve or `update`: its workspace is
 allocated and its matrix factored there, and it keeps that solver for its life, since an
 interior-point workspace cannot become an ADMM one. So rule 6 asks only whether the request is a
-session, which is what makes factorization reuse and warm starts pay; a session at `High` falls
-through to rule 7.
+session, which is what makes factorization reuse and warm starts pay. Only four solvers have a
+session: the interior-point method, ADMM, splitting and the dual simplex (§11.4). So a session's
+plan skips every rule whose solver has none: rules 2, 3, 5 and 8. A session at `High` falls through
+to rule 7, and over the memory budget to rule 9, for an LP as well. Rule 1 with a solver that has no
+session is `Refused`'s `SetupError`, returned by `withSession`.
 
 Rule 3's guards are the constraint classes of §11.2. `structure` is filled whenever the objective
 has the form, also for constrained least squares, constrained lasso or a portfolio model with a
@@ -1888,8 +1914,10 @@ stays exact; the matrix may become less well equilibrated, and the analysis says
 `Update` carries no `(D, y)`, so after an `update` that changes `P` or `q` the problem's `structure`
 (§5.1) would describe the old objective. No solver that runs a session reads `structure`: those are
 the interior-point method, ADMM, splitting and the dual simplex (PLAN M10.5, M11.6). So
-`withSession` drops `leastSquares` and `lasso` when it starts, keeping only `squares` (a
-`leastSquares` becomes its one `Gram` term), and its plan never chooses 10.3 or 10.4. An `update`
+`withSession` drops `leastSquares` and `lasso` when it starts, keeping only `squares`, and its plan
+never chooses 10.3 or 10.4 (§11.3). A `leastSquares` becomes a `Gram` term, and the `½λ₂‖·‖²` of an
+elastic net a second term, `Weighted λ₂ Q` with `Q` the diagonal matrix of ones on the variables it
+covers, so the terms always add up to the stored `P` and new weights cannot lose `λ₂`. An `update`
 therefore never fails because of `structure`, and neither does `resolveWith` (§12.7), which runs on
 a session. A test updates a problem whose first solve presolve would have reduced, so that the
 reduction no longer holds, and requires `resolve` to pass the verifier.
@@ -2426,16 +2454,24 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
   rests on was corrected as above and every leaf closed as infeasible was closed `Safe`, since a
   leaf closed wrongly could hold the optimum; `WithinTolerance` when one bound came from the
   free-variable fallback or one closure was `WithinTolerance`.
-  The reported gap is computed from `Bound` and the verified incumbent, and every outcome that
-  carries a `Bound` carries its rigour, so a gap that is only as good as a tolerance is never
-  reported as proven (D19).
+  The reported gap is computed from `Bound` and the verified incumbent, without `offset` (below),
+  and every outcome that carries a `Bound` carries its rigour, so a gap that is only as good as a
+  tolerance is never reported as proven (D19).
 - **Objective values and bounds are the user's.** The search minimizes, without `offset`, and the
   inequality above bounds that objective from below. `verifyMixed` reports the `Incumbent`'s
   objective value and the `Bound` as §5.1 reports a `Solution`'s: the bound is mapped back through
   the constants of the root's `Inverse`s, `offset` is added, both rounded outward, and with
-  `sense = Maximize` the result is negated, so there `Bound` is an upper bound. The gap is computed
-  from these two reported values. An infinite bound is never negated: `−∞` means "no bound" in
-  either sense.
+  `sense = Maximize` the result is negated, so there `Bound` is an upper bound. An infinite bound is
+  never negated: `−∞` means "no bound" in either sense.
+- **The gap is measured without `offset`**, as the scale of the continuous gap is (§5.1). With `v`
+  the incumbent's value and `β` the bound, both mapped back through the `Inverse`s to the original
+  space but before `offset` is added and any `Maximize` negation, the absolute gap is `v − β` and
+  the relative gap `(v − β)/|v|`, which is `0` when `v = β` and `∞` when only `v` is zero. Including
+  `offset` would let a constant decide the verdict: with `offset = 10⁹`, an incumbent about `10⁵`
+  from the bound would pass the default relative gap of `10⁻⁴`. The search's stopping test and
+  `verifyMixed` use this same definition, on original-space values, so the constants that presolve
+  moves out of the objective do not matter either. HiGHS and Gurobi include the constant, so with a
+  large `offset` their gaps differ from this one, and the `Report` gives both `v − β` and `offset`.
 - **`Infeasible` carries `Exhausted`**, not a certificate: the node count, the reason each leaf was
   closed, and a `Rigour`. An infeasible search has no incumbent, so no finite bound can prune a
   node, and every leaf was closed by a verified certificate (or, in the global search, by an
@@ -2561,7 +2597,7 @@ rules then choose the node solver for the relaxation's class.
 
 | Setting | Default | Source |
 | :--- | :--- | :--- |
-| Relative gap | `10⁻⁴` | HiGHS's `mip_rel_gap` and Gurobi's `MIPGap` |
+| Relative gap | `10⁻⁴`, measured without `offset` (§13.3) | HiGHS's `mip_rel_gap` and Gurobi's `MIPGap` |
 | Absolute gap | `10⁻⁶` | HiGHS's `mip_abs_gap` |
 | Integrality tolerance | `10⁻⁶`, applied before rounding and polishing | HiGHS's `mip_feasibility_tolerance` |
 | Node limit, time limit | none | |
@@ -2644,14 +2680,16 @@ and the dualizer (§11.4): coefficient tightening, probing, clique detection, du
 fixing and bound tightening through rows depend on the values a later assignment changes, and a
 Big-M constant depends nonlinearly on the parameters and could pass the limit of §13.4 on one
 assignment and not on the next. Disjunctions are therefore branched on or, when bounded, put in the
-convex hull, never Big-M, and the reductions that remain are those that depend only on the pattern
-and the integrality (rounding the declared bounds of integer variables). `resolveMixedWith` applies
-the map and searches again. It keeps the node solvers' sessions and offers the last incumbent,
-re-verified under the new values, as a starting candidate; it keeps no bound or pruning decision
-from the previous search, since those depended on the old values. For the same reason it removes
-from the node solvers' sessions every row the previous search added through `addRows` (§13.6), such
-as cuts, which were valid only for the old values, and restores the bounds that search changed
-through `changeBounds`.
+convex hull, never Big-M. The hull's coefficients contain the variable bounds, so a disjunct with an
+auxiliary variable whose interval bound (above) depends on a parameter is branched on too: that
+bound is not known at `compileMixed` and is not affine in the parameters. The reductions that remain
+are those that depend only on the pattern and the integrality (rounding the declared bounds of
+integer variables). `resolveMixedWith` applies the map and searches again. It keeps the node
+solvers' sessions and offers the last incumbent, re-verified under the new values, as a starting
+candidate; it keeps no bound or pruning decision from the previous search, since those depended on
+the old values. For the same reason it removes from the node solvers' sessions every row the
+previous search added through `addRows` (§13.6), such as cuts, which were valid only for the old
+values, and restores the bounds that search changed through `changeBounds`.
 
 ### 13.8 Formats
 
@@ -3555,7 +3593,7 @@ problems read directly. MINLPLib distributes `.nl` files, so the global sets nee
 | 15.3 | Dimensions agree inside the library | Phantom dimension tags introduced by one rank-2 function after validation (§4.1) |
 | 15.4 | Row and column indices are not confused, nor original and presolved indices | Newtypes per index space |
 | 15.5 | A `Problem` is well-formed | Parse, don't validate: `mkProblem` is the only constructor (§5.1) |
-| 15.6 | No thunks in iterates or workspaces | `StrictData` in every record-defining module; unboxed arrays. `Problem`'s `convex` (§5.1) is the one field marked lazy |
+| 15.6 | No thunks in iterates or workspaces | `StrictData` in every record-defining module; unboxed arrays. The exceptions, marked lazy, are `Problem`'s `convex` and the two fields of its `ConvexityTest` (§5.1) |
 | 15.7 | A session's handle does not escape, and a model's expressions do not | Rank-2 regions (§11.4, §12.6) |
 | 15.8 | A program that is not DCP does not compile | §12 |
 | 15.9 | Results exist only when solved | `Outcome` and `ModelOutcome` are sums carrying their evidence (§5.4) |
@@ -3892,7 +3930,7 @@ measures quality over many seeds against the references (§14.12).
 | D27 | The untyped term, its value-level DCP check, canonicalization and parameter maps live in `nesterov`; `nesterov-model` is the typed facade over them (2026-12-10) | §2.1, §12.6–§12.8 |
 | D28 | A sparse symmetric indefinite LDLᵀ with `1×1` and `2×2` pivoting, delayed pivots and exact inertia, before M18; it replaced D-deferred-12 on 2026-12-10, because the factorization without pivoting cannot factor the NLP KKT matrix or the verifier's | §4.3, §14.4, §14.6 |
 | D29 | DPP is checked at `compile` over the untyped term, not by the types: parameters are typed only by their declared sign and restricted to linear-coefficient and constant positions, and `resolveWith` checks each assignment's sign and finiteness (2026-12-11) | §12.7 |
-| D30 | Convexity of `P` is tested on `P` alone (diagonal signs, zero rows, a shifted all-positive LDLᵀ on its support), by the front end before setup and by the verifier before `Solved`; never inferred from the KKT factorization, whose constraint term masks negative curvature. A `P` that `mkProblem` formed itself from nonnegatively weighted squares is convex by construction and skips the test. When that LDLᵀ is over the memory budget the solve still runs, and its point is `Stopped ConvexityUnproved`, never `Solved` | §5.1, §6.6 |
+| D30 | Convexity of `P` is tested on `P` alone (diagonal signs, zero rows, a shifted all-positive LDLᵀ on its support), by the front end before setup and by the verifier before `Solved`; never inferred from the KKT factorization, whose constraint term masks negative curvature. A `P` that `mkProblem` formed itself from nonnegatively weighted squares is convex by construction and skips the test. When that LDLᵀ is over the memory budget, or its shift is above `10⁻⁸`, the solve still runs, and its point is `Stopped ConvexityUnproved`, never `Solved` | §5.1, §6.6 |
 
 ### 20.2 Deferred
 
