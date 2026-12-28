@@ -733,7 +733,8 @@ QDLDL's up-looking algorithm (§22.3), over the elimination tree, with:
   definite on all of `ℝⁿ`, not only on the null space of the constraints. So it answers only "is
   this matrix quasidefinite with these signs". On a KKT matrix that is not a test of `P ⪰ 0`,
   since the constraints' Schur complement adds curvature; the convexity test of §5.1 (D30) runs it
-  on `P` alone, shifted, with every sign `+`. Nonconvex problems use the factorization below.
+  on `P` alone, shifted, with every sign `+` and a threshold of zero. Nonconvex problems use the
+  factorization below.
 - **Symmetric indefinite factorization with pivoting** (D28). A multifrontal LDLᵀ with `1×1` and
   `2×2` Bunch–Kaufman pivots under threshold partial pivoting, over the static ordering of §4.2; a
   pivot that fails the threshold is delayed to the parent front [DuffReid83, MA57]. It gives the
@@ -796,6 +797,7 @@ data Problem (space :: Space) = Problem    -- 'Original or 'Working (§6.5)
   , sense  :: Sense          -- whose objective the outcome reports (below)
   , replacements :: [Replacement]   -- what the infinite-bound rule changed (below)
   , structure :: Structure          -- what the builder knows and the data no longer shows (below)
+  , convex    :: ConvexityTest      -- the convexity test of p, lazy, run at most once (below)
   }
 
 data Structure = Structure
@@ -812,15 +814,19 @@ mkProblem :: ProblemData -> Either ProblemError (Problem, [Replacement])
 `minimize ½xᵀPx + qᵀx + offset`. A maximization is stored negated, `P`, `q` and `offset` together,
 with `sense = Maximize`, and `Nesterov.Verify` reports a `Solution`'s objective values as
 `−(½xᵀPx + qᵀx + offset)` and `−(…)` of the dual, so the user reads the value of what they
-maximized. Every source of a problem needs these: the MPS and QPS readers (the objective row's `RHS`
-entry, whose negation is the constant, and `OBJSENSE MAX`), CBF's `OBJBCOORD`, the `.qplib`
-converter's `b₀` and `maximize` (§17.2), `maximize` in the modelling language (§12.6) and the
-constants of §12.7 and §14.10. Solvers never see either field: the constant does not move the
-minimizer, and the stack of §6.5 carries both through, each reduction's `Inverse` restoring whatever
-it takes out of the objective (a fixed column's `qⱼvⱼ`, the dualizer's `b_xᵀD_x⁻¹q_c`), so the
-objective values `verify` computes in the original space include `offset`. The gap of §6.6 is a
-difference in which `offset` cancels, and its scale is measured without it, so a large constant
-cannot loosen the test.
+maximized. The negation is the builder's (a reader, the canonicalizer, or a user who fills
+`ProblemData`): `mkProblem` never negates, and an `Update` (§11.4) of `P`, `q` or `offset` carries
+the stored, negated values. The Haddock of `sense` and of `Update` says so, because a caller who
+updates `q` in the sense of the maximization would get the optimum of another problem; `maximizing`
+(§11.4) does the negation for them. Every source
+of a problem needs these: the MPS and QPS readers (the objective row's `RHS` entry, whose negation
+is the constant, and `OBJSENSE MAX`), CBF's `OBJBCOORD`, the `.qplib` converter's `b₀` and
+`maximize` (§17.2), `maximize` in the modelling language (§12.6) and the constants of §12.7 and
+§14.10. Solvers never see either field: the constant does not move the minimizer, and the stack of
+§6.5 carries both through, each reduction's `Inverse` restoring whatever it takes out of the
+objective (a fixed column's `qⱼvⱼ`, the dualizer's `b_xᵀD_x⁻¹q_c`), so the objective values `verify`
+computes in the original space include `offset`. The gap of §6.6 is a difference in which `offset`
+cancels, and its scale is measured without it, so a large constant cannot loosen the test.
 
 `Problem`'s constructor is not exported. `mkProblem` checks dimensions; that every value is finite
 except the bounds of `Box` cones, which may be `±∞`; that `P`'s storage is upper-triangular; that
@@ -877,18 +883,47 @@ ADMM's `σI + ρAᵀA` and the matrix-free methods never factor `P` at all. And 
 1. every diagonal entry `Pᵢᵢ ≥ 0`;
 2. every row `i` with `Pᵢᵢ = 0` is zero, as it is in any positive semidefinite matrix, so the
    support `S` of `P` is the set of rows with `Pᵢᵢ > 0`; an LP has `S = ∅` and passes here;
-3. an LDLᵀ of `P_SS + δI` with every expected sign `+`, in the inertia mode of §4.3, over an AMD
-   ordering of `P_SS` alone, with `δ = n_S · u_mach · maxᵢ Pᵢᵢ` an upper bound on Cholesky's
-   backward error [Higham02, ch. 10]. It succeeds when `P_SS` is positive semidefinite (singular
-   included) and fails when `λ_min(P_SS) < −δ`; between the two the answer is `NotConvex`, a refusal
-   on the safe side.
+3. an LDLᵀ of `P_SS + δ·diag(P_SS)` with every expected sign `+`, in the inertia mode of §4.3 with
+   a pivot threshold of zero, over an AMD ordering of `P_SS` alone. The shift is relative to each
+   diagonal entry, so the test is that of the unit-diagonal matrix `H = T⁻¹P_SS T⁻¹`,
+   `T = diag(√Pᵢᵢ)`, and does not depend on the scaling of the variables. A uniform
+   `δ · maxᵢ Pᵢᵢ` would: beside an entry `10²⁰` it is about `10⁴`, and hides the indefinite block
+   `[[1, 2], [2, 1]]`. With `c` the largest number of nonzeros in a row of `L`,
+   `δ = 2(c + 2) · n_S · u_mach` is above the factorization's backward error on `H`
+   [Higham02, ch. 10]. The test succeeds when `P_SS` is positive semidefinite (singular included)
+   and fails when `λ_min(H) < −2δ`; between the two it may do either, so a pass proves
+   `P_SS ⪰ −2δ·diag(P_SS)`, convexity up to a rounding-sized relative change of `P`'s diagonal.
 
-A `structure` with `leastSquares` (below) proves `P = DᵀD` and skips the test. The front end runs
-`convexity` before setup, so a nonconvex `P` is `Stopped NotConvex` (§5.4) and no solver runs, and
-`Nesterov.Verify` runs it again before it returns `Solved` (§6.6), since it trusts no caller. The
-two certificates do not need it: `Px = 0` makes a dual ray a descent ray of any `P`, and a primal
-certificate does not involve `P`. The cost is one factorization of `P`, no more than one of the
-KKT matrix, paid once per solve and once per `update` of `P` in a session (§11.4).
+A `structure` with `leastSquares` (above) proves `P = DᵀD` and skips the test. The result is the
+problem's `convex` field, a lazy one, which `mkProblem` fills with `convexity p` and an `update`
+(§11.4) refills only when it changes `P`. No caller can set it, since `Problem`'s constructor is not
+exported. The front end reads it before setup, so a nonconvex `P` is `Stopped NotConvex` (§5.4) and
+no solver runs, and `Nesterov.Verify` reads it before it returns `Solved` (§6.6), whether or not the
+front end did. The two certificates do not need it: `Px = 0` makes a dual ray a descent ray of any
+`P`, and a primal certificate does not involve `P`. The cost is one factorization of `P`, no more
+than one of the KKT matrix, paid once per problem and once per `update` of `P` in a session, not at
+each `resolve`.
+
+**Over the memory budget.** Rule 9 of §11.3 picks an indirect method because a factorization does
+not fit, and test 3 must not then exhaust the memory that the plan saved. So the field, a
+`ConvexityTest`, has two lazy parts: the size of the factor `L` that the symbolic analysis of `P_SS`
+predicts, which takes memory proportional to the nonzeros of `P`, and the verdict of `convexity`.
+Every reader goes through `convexityWithin :: MemoryBudget -> Problem space -> Convexity`, with
+
+```haskell
+data Convexity = Convex | Nonconvex | Unproved Bytes    -- the predicted size of the factor
+```
+
+Tests 1 and 2 need no factor and always run, so they still find `Nonconvex`. Test 3 runs only when
+the predicted size is within the budget of the `Settings` (§11.4), and the result is `Unproved`
+otherwise. The answer depends on the budget and the data, never on what was evaluated before.
+`Unproved` does not stop the solve: the solver runs, certificates are returned as usual, since they
+do not need convexity, and a point that passes every other test is `Stopped ConvexityUnproved`
+(§5.4) with the point as its `BestIterate`, never `Solved` (D19). The `Report` warns before the
+solve, with the predicted size, and names the two remedies: a larger budget, or the least-squares
+form (`lsq`), whose `structure` proves convexity without a factorization. A mixed-integer search
+cannot prune without `Solved` relaxations, so there `Unproved` is
+`unsolved (Unsupported reason)` (§13.3) before the first node.
 
 Convenience constructors build (P) from the common forms. They are the only place those forms
 exist.
@@ -1026,8 +1061,8 @@ data Outcome
 
 data Accuracy   = Full | Reduced
 data StopReason = IterationLimit | TimeLimit | Cancelled | Stalled Indication
-                | NumericalFailure | NotConvex | InsufficientMemory
-                | NodeLimit | MinimumWidth | Unsupported Reason
+                | NumericalFailure | NotConvex | ConvexityUnproved | InsufficientMemory
+                | NodeLimit | MinimumWidth | UnboundedRelaxation | Unsupported Reason
 ```
 
 - A `Solution` holds `x`, `s`, `z` and both objective values, with the problem's `offset` and in
@@ -1038,10 +1073,15 @@ data StopReason = IterationLimit | TimeLimit | Cancelled | Stalled Indication
 - `Stalled` carries what the iterates indicate when neither a solution nor a certificate was
   reached: `τ` and `κ` both tending to zero suggests an ill-posed problem (feasible but with no
   attained optimum, or weakly infeasible [PFA17]).
-- `NodeLimit` and `MinimumWidth` end a search (§13.5, §14.8). `MinimumWidth` means every open node
-  is too narrow to branch on further. `Unsupported` carries the plan's reason (§11.3, §14.10) when
-  the library has no solver for the problem, or the problem lacks what its solver needs, such as
-  the variable bounds of a global solve (§14.8); only `unsolved` (§13.3) gives it.
+- `NotConvex` means the convexity test of §5.1 failed. `ConvexityUnproved` means it was not run to
+  the end, because the factorization it needs is over the memory budget: the point passed every
+  other test of §6.6, and its `Measures` say so, but nothing proves that it is optimal.
+- `NodeLimit`, `MinimumWidth` and `UnboundedRelaxation` end a search (§13.5, §14.8). `MinimumWidth`
+  means every open node is too narrow to branch on further, and `UnboundedRelaxation` that the
+  relaxation is unbounded in a direction that no branching removes. `Unsupported` carries the plan's
+  reason (§11.3, §14.10) when the library has no solver for the problem, or the problem lacks what
+  its solver needs, such as the variable bounds of a global solve (§14.8); only `unsolved` (§13.3)
+  gives it.
 - `Refused` is the outcome of a solver the user named (§11.3 rule 1, no fallback) whose `setup`
   refused the problem, such as the network simplex on an LP that is not a network, or least squares
   with `c ≠ 0` (§11.3 rule 3). No workspace or iterate exists then, so `Stopped`, which needs a
@@ -1177,14 +1217,15 @@ space with the identity as its inverse, live in `Nesterov.Problem.Original`, the
 ```haskell
 forward  :: Problem 'Working -> (Problem 'Working, Inverse)
 backward :: Inverse -> Claim 'Working -> Claim 'Working             -- points and certificates
-leave    :: Claim 'Working -> Claim 'Original                       -- the inverse of enter
+leave    :: [Inverse] -> Claim 'Working -> Claim 'Original          -- every backward, then enter's
 ```
 
 The stack is a runtime list `[Inverse]`, whose length depends on what the analysis chose, so every
 step stays in `'Working` and a composition of any length has one type. The index still does its
 work at the two ends: only `enter` makes a working problem from an original one, only `leave` makes
-an original claim, after every `backward` in the list has run, and `verify` takes only
-`Claim 'Original` (§6.6).
+an original claim, and `verify` takes only `Claim 'Original` (§6.6). `leave` takes the list and runs
+every `backward` in it itself. A `leave` of the claim alone would let a front end that forgot a
+`backward` type-check, since every step has the same type.
 
 A `Claim` is a primal–dual point or a certificate, and for a point optionally a second, polished
 candidate (§8.1). `backward` must map all of them, including the dual
@@ -1203,10 +1244,11 @@ All solvers answer to the same tests, evaluated in the original space:
 dist(s, K) ≤ ε_abs + ε_rel·‖s‖∞        dist(z, K*) ≤ ε_abs + ε_rel·‖z‖∞
 ```
 
-and a point is `Solved` only if, in addition, `convexity P` (§5.1, D30) says `P` is positive
-semidefinite. These tests alone do not imply it: on `minimize −½x² + x` subject to `x ≥ 0`, the
-point `(x, s, z) = (0, 0, 1)` passes all of them exactly, and the infimum is `−∞`. A point that
-passes them with a nonconvex `P` is `Stopped NotConvex`, with the point as its `BestIterate`.
+and a point is `Solved` only if, in addition, the problem's `convex` field (§5.1, D30) says `P` is
+positive semidefinite. These tests alone do not imply it: on `minimize −½x² + x` subject to `x ≥ 0`,
+the point `(x, s, z) = (0, 0, 1)` passes all of them exactly, and the infimum is `−∞`. A point that
+passes them with a nonconvex `P` is `Stopped NotConvex`, with the point as its `BestIterate`, and
+one whose `P` is `Unproved` within the memory budget (§5.1) is `Stopped ConvexityUnproved`.
 
 Certificates are tested relative to the magnitudes of the terms they cancel, entry by entry and
 block by block, with `ε_inf` the preset's `ε`. A primal infeasibility certificate `z` must satisfy
@@ -1277,8 +1319,9 @@ tests:
     `(0, −0.307τ, 0.5τ)`, at relative distance `0.61` from `K_exp*` for every `τ`. A block that
     carries more than that share of the separation is snapped entry by entry, as a scalar row is.
 
-  Snapping also runs on each block that fails its own test while every column passes the first:
-  a non-scalar block that fails its cone test, and a `Box` block that fails its `t`-row test.
+  Snapping also runs on each block that fails its own test, whether or not any column, in the block
+  or elsewhere, fails the first: a non-scalar block that fails its cone test, and a `Box` block that
+  fails its `t`-row test.
   Rounding in `backward` (§6.2, §6.3) or in conic splitting (§8.2) leaves such a block, when it
   should be zero, at a size the column test cannot see and the block test cannot forgive: on
   `x₁ + x₂ = 1`, `x₁ + x₂ = 2` and `(1, x₂) ∈ SecondOrder 2`, a multiplier `z_b = (0, −10⁻¹⁶)` gives
@@ -1351,11 +1394,12 @@ The left sides are computed with compensated summation, so their own rounding is
   failure), its best iterate is measured against the reduced tier. Passing gives `Solved Reduced`;
   failing gives `Stopped` with the measures. An outcome never says more than was measured.
 - The verifier measures the claim as it will be published: the original-space point or certificate
-  after every inverse of §6.5, not a solver's internal state. `verify :: Preset -> Problem 'Original
-  -> Claim 'Original -> Outcome` then builds the `Outcome` from exactly the values it measured, so a
-  value that is right inside and wrong in the report is caught (§3.7), and no `Outcome` exists
-  before a measurement (§15.2). The front end returns the `Report` beside the outcome, in a
-  `Result` (§5.4), because the report is not evidence.
+  after every inverse of §6.5, not a solver's internal state. `verify :: Preset -> MemoryBudget ->
+  Problem 'Original -> Claim 'Original -> Outcome` (the budget is for §5.1's convexity test) then
+  builds the `Outcome` from exactly the values it measured, so a value that is right inside and
+  wrong in the report is caught (§3.7), and no `Outcome` exists before a measurement (§15.2). The
+  front end returns the `Report` beside the outcome, in a `Result` (§5.4), because the report is not
+  evidence.
 - The verifier shares no code with the solvers beyond the matrix–vector product and the cone
   distance (§2.6 rule 4), and it is the most heavily tested module in the library.
 
@@ -1737,7 +1781,8 @@ working problem, and a failure there is a planner bug that a test fixes, not a f
 **Fallbacks** are appended to whatever was chosen: after the interior-point method, the same with
 presolve off and stronger regularization, then conic splitting warm-started from its best iterate;
 after a first-order method that stalled short of the requested accuracy on a problem that can be
-factored, the interior-point method.
+factored, the interior-point method. `Stopped ConvexityUnproved` (§5.4) starts no fallback, since no
+other solver changes what is known about `P`.
 
 The thresholds (rule 5's size, the memory budget's default, the relative cost that tips rule 6) are
 constants in one module, each with the benchmark that set it. Until M10 they are estimates, and the
@@ -1757,6 +1802,7 @@ withSession   :: Settings -> Problem -> (forall s. Session s -> ST s a) -> Eithe
 withSessionIO :: Settings -> Problem -> (forall s. Session s -> IO a) -> IO (Either SetupError a)
 update        :: Session s -> Update -> ST s (Either UpdateError ())  -- q, b, offset, bounds, P, A
 updateIO      :: Session s -> Update -> IO (Either UpdateError ())
+maximizing    :: Update -> Update                    -- negates the P, q and offset it carries
 resolve       :: Session s -> ST s (Result Outcome)
 resolveIO     :: Session s -> Hooks -> IO (Result Outcome)              -- deadline, cancel, log
 ```
@@ -1767,6 +1813,15 @@ resolveIO     :: Session s -> Hooks -> IO (Result Outcome)              -- deadl
 the callback. The rank-2 `s` still keeps the handle from escaping. `update` changes values only,
 never the pattern or the number of rows, so the preallocated workspace (§1.4) and the dimension
 tags (§4.1) stay valid.
+
+**Updating a maximization.** An `Update` carries the stored values, which are negated when
+`sense = Maximize` (§5.1). `maximizing` takes an `Update` written in the sense of the maximization
+and negates `P`, `q` and `offset` where it carries them; `b`, `A` and the bounds are the same in
+either sense and are left alone. So after reading an `OBJSENSE MAX` file, new profits `c` are sent as
+`update session (maximizing u)`, with `u` holding `q = c`. `update` does not negate by itself, so
+that the values read from a `Problem` can be changed and sent back with the same sign. Nothing
+detects a forgotten `maximizing`, because the result is a valid problem; the Haddock of `Update`
+says so.
 
 **Presolve in a session.** The reductions of §6.2 are justified by values: a fixed variable, a
 duplicate or dependent row, a tightened bound or a forcing row may stop being one after an
@@ -1862,15 +1917,22 @@ argument with `Plus`.
 A sign of `'Zero` has no monotonicity that `Comp` can use: as `'NonMono` it rejects
 `zeroData *^ convexExpr`, and as `'Inc` or `'Dec` it gives `zeroData *^ concaveExpr` or
 `zeroData *^ convexExpr` a curvature other than `'Constant`, which `minimize` and `norm` then
-reject. A product with a zero constant, and a norm of an expression known to be zero, are
-constant whatever the other side's curvature. So `SignMono` is defined only on the other three
+reject. A product of a convex or concave expression with a zero constant, and a norm of one known to
+be zero, are constant. So `SignMono` is defined only on the other three
 signs, and the sign-dependent operators go through
 
 ```haskell
 type family CompSign (k :: Curvature) (g :: Sign) (c :: Curvature) :: Curvature where
-  CompSign k 'Zero c = 'Constant
-  CompSign k g     c = Comp k (SignMono g) c
+  CompSign k g     'Constant = 'Constant
+  CompSign k g     'Affine   = k
+  CompSign k 'Zero c         = 'Constant
+  CompSign k g     c         = Comp k (SignMono g) c
 ```
+
+The first two equations are `Comp`'s own and hold for every sign. They come first so that the family
+reduces when `g` is a type variable: with the `'Zero` equation ahead of them, a helper such as
+`Expr m f 'Affine g -> Objective m` that takes a `norm` would not compile, because GHC cannot rule
+out `g ~ 'Zero`. Zero data times an affine expression is therefore `'Affine`, not `'Constant`.
 
 **Checked** (2026-11-12, GHC 9.12.4, `linear` 1.23.3, a prototype of these families and five
 atoms): the least-squares objective of §12.5 compiles; `minimize (negated (norm x))` is rejected
@@ -2057,15 +2119,18 @@ linear-coefficient or constant position, but they do not see how many: `p₁ *^ 
 index on every `Expr`, recording whether it holds a parameter, on every operator of §12.3–§12.5
 (D29). Instead, DPP [DPP] is checked when `compile` runs, over the untyped term, by
 `Nesterov.Expr.Param` as it builds the map, as CVXPY's `is_dpp` does: the value-level DCP check of
-§12.8 is run again with every parameter read as `'Affine` rather than `'Constant`, and a product
-whose two sides both hold parameters is refused. Either failure makes `compile` return `NotDpp`
-with the location of the term. The types read `exp (param p)` as a constant, so
-`minimize (negated (exp (param p)))` compiles as a program; with `p` affine its objective is
-concave, and it is `NotDpp`. A parameter inside a nonlinear atom's affine argument is DPP:
-`sumSquares (d !* x - param y)` puts `y` into `q = −dᵀy`, `norm (p *^ x)` puts `p` into `A`, and
-both compile. So does an argument that holds a parameter and no variable, as in
-`max x (param p) <=. 1` or `exp (param p) <=. x`: `Canon` gives it an auxiliary column `u` with the
-row `u = p`, so `p` enters `b`, and the atom's graph implementation sees only variables.
+§12.8 is run again with every additive parameter, one that entered through `param`, read as
+`'Affine` rather than `'Constant`, and a product whose two sides both hold parameters is refused. A
+parameter that is the coefficient of a linear operator is still read as a constant of its declared
+sign: read as `'Affine`, it would make `p *^ x` a product of two nonconstant expressions, which
+§12.8 rejects. Either failure makes `compile` return `NotDpp` with the location of the term. The
+types read `exp (param p)` as a constant, so `minimize (negated (exp (param p)))` compiles as a
+program; with `p` affine its objective is concave, and it is `NotDpp`. A parameter inside a
+nonlinear atom's affine argument is DPP: `sumSquares (d !* x - param y)` puts `y` into `q = −dᵀy`,
+`norm (p *^ x)` puts `p` into `A`, and both compile. So does an argument that holds a parameter and
+no variable, as in `max x (param p) <=. 1` or `exp (param p) <=. x`: `Canon` gives it an auxiliary
+column `u` with the row `u = p`, so `p` enters `b`, and the atom's graph implementation sees only
+variables.
 
 A quadratic form kept in `P` (§12.3, D1) would break this when its argument's coefficients hold
 a parameter. `sumSquares (p *^ x)` passes the rule above, but `P = p²I` is not affine in `p`. So
@@ -2091,15 +2156,17 @@ compile     :: Settings -> (forall m. Model m (Objective m, Params m p, Query 'W
             -> (forall s. Compiled s p a -> ST s r) -> Either CompileError r
 resolveWith :: Compiled s p a -> p Double -> ST s (Either ParamError (Result (ModelOutcome a)))
 
-data CompileError = NotDpp Location | CompileSetup SetupError
-data ParamError   = NotFinite Location | WrongSign Location Sign
+data CompileError = NotDpp Location | CompileSetup SetupError | NoSuchObjective Int
+data ParamError   = NotFinite Location | WrongSign Location Sign | WrongLength Int Int
 ```
 
 DCP's verdict rests on the declared signs, so `resolveWith` checks every assignment before it
 applies the map: a value that is not finite, or whose sign differs from its parameter's declared
-sign, is a `ParamError` naming the parameter and the component, and nothing is solved. Without the
-check, `lam *^ norm x <=. 1` with `lam` declared `'NonNeg` and assigned `−5` would be a convex
-constraint canonicalized as one, and `−5t ≤ 1, ‖x‖₂ ≤ t` holds for every `x`.
+sign, is a `ParamError` naming the parameter and the component, and nothing is solved.
+(`WrongLength`, expected and given, and `NoSuchObjective` come only from the Pareto functions of
+§14.11, whose vectors carry no length in their type.) Without the check, `lam *^ norm x <=. 1` with
+`lam` declared `'NonNeg` and assigned `−5` would be a convex constraint canonicalized as one, and
+`−5t ≤ 1, ‖x‖₂ ≤ t` holds for every `x`.
 
 `Params m p` gathers the model's parameters into one `linear` container `p` (a record of shapes, or
 a `V n`), so assignments cross the `forall m` boundary as plain `p Double` values, never as `Param`
@@ -2174,14 +2241,15 @@ mkMixedProblem :: MixedData -> Either ProblemError MixedProblem
 ```
 
 Variable bounds are kept beside (P), not encoded as its rows. Branching changes them at every node,
-and each node solver takes them in its own form: as bounded variables in the simplex, and as a
-`Box` block for the others. That block covers every variable that is integer or that branching or
-tightening may bound, with `±∞` where it has no bound yet, and is put into the node problem when
-the search starts, so `changeBounds` (§13.6) only changes the block's `l` and `u` and every
-dimension stays fixed. `mkMixedProblem` checks the integer bounds and rounds them inward. A
-semi-continuous variable must have a finite upper bound, and an SOS weight vector must be strictly
-increasing. Each disjunct's variables must have finite bounds, either given or derived by presolve,
-before a reformulation can be used (§13.4).
+and each node solver takes them in its own form: as bounded variables in the simplex, and as a `Box`
+block for the others. That block covers every variable that is integer or that branching or
+tightening may bound, with `±∞` where it has no bound yet, and is put into the node problem when the
+search starts, so `changeBounds` (§13.6) only changes the block's `l` and `u` and every dimension
+stays fixed, except where a node branches on a disjunction (§13.4). `mkMixedProblem` checks the
+integer bounds and rounds them inward. A semi-continuous variable must have a finite upper bound,
+and an SOS weight vector must be strictly increasing. Each disjunct's variables must have finite
+bounds, either given or derived by presolve, before a reformulation can be used; without them the
+disjunction is branched on (§13.4).
 
 ### 13.3 Outcomes and the verifier
 
@@ -2201,14 +2269,15 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
 ```
 
 - **The incumbent is verified in the original space.** Its integer variables are first rounded to
-  integers. The verifier then checks every row and cone at the accuracy preset (§6.6), the
-  variable bounds `lower ≤ x ≤ upper`, which `MixedProblem` keeps beside the rows (§13.2), at the
-  same preset (for a semi-continuous or semi-integer variable, `x = 0` also passes, since its
-  bounds are those of `l ≤ x ≤ u`), and every SOS set, semi-continuous variable and disjunction exactly given the
-  rounded values. Before an
-  incumbent is accepted, it is **polished**: the integer variables are fixed at their rounded values
-  and the continuous problem is solved again. That solution is verified like any continuous outcome.
-  A rounded point that fails is not an incumbent.
+  integers. The verifier then checks every row and cone at the accuracy preset (§6.6), the variable
+  bounds `lower ≤ x ≤ upper`, which `MixedProblem` keeps beside the rows (§13.2), at the same preset
+  (for a semi-continuous or semi-integer variable, `x = 0` also passes, since its bounds are those
+  of `l ≤ x ≤ u`), every SOS set and semi-continuous variable exactly given the rounded values, and
+  that every disjunction has a disjunct whose rows and cones all hold at the preset. Before an
+  incumbent is accepted, it is **polished**: the integer variables are fixed at their rounded
+  values, each disjunction at a disjunct that holds, and the continuous problem is solved again.
+  That solution is verified like any continuous outcome. A rounded point that fails is not an
+  incumbent.
 - **Every pruning bound records its rigour** (D17). A node's lower bound comes from a dual point of
   its relaxation, corrected for that point's measured dual residual, after
   [NeumaierShcherbina04]. With `x̃` and `z̃` the relaxation's primal and dual points, and `x` any
@@ -2298,6 +2367,13 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
   The reported gap is computed from `Bound` and the verified incumbent, and every outcome that
   carries a `Bound` carries its rigour, so a gap that is only as good as a tolerance is never
   reported as proven (D19).
+- **Objective values and bounds are the user's.** The search minimizes, without `offset`, and the
+  inequality above bounds that objective from below. `verifyMixed` reports the `Incumbent`'s
+  objective value and the `Bound` as §5.1 reports a `Solution`'s: the bound is mapped back through
+  the constants of the root's `Inverse`s, `offset` is added, both rounded outward, and with
+  `sense = Maximize` the result is negated, so there `Bound` is an upper bound. The gap is computed
+  from these two reported values. An infinite bound is never negated: `−∞` means "no bound" in
+  either sense.
 - **`Infeasible` carries `Exhausted`**, not a certificate: the node count, the reason each leaf was
   closed, and a `Rigour`. An infeasible search has no incumbent, so no finite bound can prune a
   node, and every leaf was closed by a verified certificate (or, in the global search, by an
@@ -2353,7 +2429,11 @@ lost.
 
 **Disjunctions** are handled in one of three ways, chosen per disjunction by size:
 
-1. **Branching** on the disjuncts, the way SOS sets are branched on. This is always available.
+1. **Branching** on the disjuncts, the way SOS sets are branched on. This is always available, and
+   it is the only treatment used when a variable of a disjunct has an infinite bound. Until a node
+   has chosen a disjunct, the disjunction is left out of its relaxation, which stays valid. A child
+   adds its disjunct's rows and cones, with the auxiliary variables that occur only there, so its
+   dimensions change and the node solver's session is rebuilt (§13.6).
 2. **Big-M**, with constants computed from the variable bounds, never given by the user. It is used
    only when those constants are below a limit (default `10⁴` times the largest row norm), because
    large constants are the classic source of numerical failure in MIP.
@@ -2451,7 +2531,8 @@ sos1, sos2 :: SosVar m f -> Data f 'AnySign -> MixedModel m ()           -- vari
 disjunction :: [Model m ()] -> MixedModel m ()       -- each disjunct is a block of DCP constraints
 implies     :: Binary m Identity -> Model m () -> MixedModel m ()        -- z = 1 ⇒ block
 
-binary     :: Binary m f -> Expr m f 'Affine 'NonNeg     -- the variable as an expression
+binary       :: Binary m f -> Expr m f 'Affine 'NonNeg   -- the variable as an expression
+unpackBinary :: (Shape f) => Binary m f -> f (Binary m Identity)   -- components, for implies
 sosExpr    :: SosVar m f -> Expr m f 'Affine 'AnySign
 
 liftModel  :: Model m a -> MixedModel m a
@@ -2465,14 +2546,18 @@ variables, made only by `boolVar` and `sosVar` and read as expressions through `
 `sosExpr`. The lowering of `implies z block` to `disjunction [block, z = 0]` (§13.1) is sound only
 when `z` is one binary variable: for a continuous `z ≥ 0`, a constant, or `b₁ + b₂`, it means
 `z ≠ 0 ⇒ block`, which is not `z = 1 ⇒ block`, and the reformulations of §13.4 assume
-`z ∈ {0, 1}`. So `implies` takes a `Binary m Identity`, not an expression.
+`z ∈ {0, 1}`. So `implies` takes a `Binary m Identity`, not an expression, and `unpackBinary` gives
+the components of a vector of binaries as handles, which §12.5's `unpack` on `binary z` would not.
 SOS constraints are likewise on variables, not on expressions (§13.2). A disjunct may hold any DCP
 constraint, but canonicalizing a nonlinear atom adds auxiliary epigraph variables that appear only
-in that disjunct, and §13.2 requires every disjunct variable to be bounded. `compileMixed` and
+in that disjunct, and the reformulations of §13.4 need them bounded. `compileMixed` and
 `solveMixed` give each auxiliary variable the bounds of the expression it stands for, by interval
-evaluation over the model variables' bounds (§14.3), as §14.8 does for epigraphs; when those are
-not finite, the outcome is `Invalid` with a `ProblemError` naming the disjunct and the atom.
-Until interval evaluation exists (M17), every disjunct with a nonlinear atom is `Invalid` that way.
+evaluation over the model variables' bounds (§14.3), as §14.8 does for epigraphs. When those are
+not finite, the disjunction is branched on, which needs no bounds, and the `Report` names the
+disjunct and the atom, because branching is usually the slower treatment. A node bound that rests on
+such a free variable is `WithinTolerance` (§13.3). Until interval evaluation exists (M17), every
+disjunction with a nonlinear atom is branched on. So
+`disjunction [norm x <=. 1, norm (x ^-^ c) <=. 1]` is solved even when `x` has no bounds.
 Constraints in a `MixedModel` return no `Dual` handle, because a mixed-integer solution has no
 duals. A DCP constraint lifted by `liftModel` does return one, but `solveMixed` takes
 `Query 'NoDuals`, so `dual` cannot be applied to it (§12.6). `MixedModelOutcome a` has the shape of
@@ -2496,15 +2581,15 @@ resolveMixedWith :: CompiledMixed s p a -> p Double
 and the dualizer (§11.4): coefficient tightening, probing, clique detection, dual and reduced-cost
 fixing and bound tightening through rows depend on the values a later assignment changes, and a
 Big-M constant depends nonlinearly on the parameters and could pass the limit of §13.4 on one
-assignment and not on the next. Disjunctions are therefore branched on or put in the convex hull,
-never Big-M, and the reductions that remain are those that depend only on the pattern and the
-integrality (rounding the declared bounds of integer variables). `resolveMixedWith` applies the map
-and searches again. It keeps the node solvers' sessions and offers the last incumbent, re-verified
-under the new values, as a starting candidate; it keeps no bound or pruning decision from the
-previous search, since those depended on the old values. For the same reason it removes from the
-node solvers' sessions every row the previous search added through `addRows` (§13.6), such as cuts,
-which were valid only for the old values, and restores the bounds that search changed through
-`changeBounds`.
+assignment and not on the next. Disjunctions are therefore branched on or, when bounded, put in the
+convex hull, never Big-M, and the reductions that remain are those that depend only on the pattern
+and the integrality (rounding the declared bounds of integer variables). `resolveMixedWith` applies
+the map and searches again. It keeps the node solvers' sessions and offers the last incumbent,
+re-verified under the new values, as a starting candidate; it keeps no bound or pruning decision
+from the previous search, since those depended on the old values. For the same reason it removes
+from the node solvers' sessions every row the previous search added through `addRows` (§13.6), such
+as cuts, which were valid only for the old values, and restores the bounds that search changed
+through `changeBounds`.
 
 ### 13.8 Formats
 
@@ -2516,7 +2601,7 @@ since neither format has them. An LP-format reader is not planned.
 
 - **The verifier** gains the incumbent checks of §13.3, tested like the rest of it (§16.2) on
   hand-built points: one non-integral within and one beyond the tolerance, a violated SOS2 set, a
-  semi-continuous variable inside `(0, l)`, and a point that satisfies no disjunct.
+  semi-continuous variable inside `(0, l)`, and a point that satisfies no disjunct, linear or conic.
 - **Safe bounds:** for random LPs and convex QPs with bounded variables, and small conic problems
   with `SecondOrder`, `Psd` and `Box` blocks, the safe bound never exceeds the exact
   optimum, rational where the problem allows, including when the dual point is perturbed out of
@@ -2575,7 +2660,8 @@ data Nonlinear = Nonlinear
   { dim, rows   :: Int
   , lower, upper :: Vector Double                                   -- variable bounds, ±∞
   , rowLower, rowUpper :: Vector Double                             -- l ≤ c(x) ≤ u, ±∞
-  , objective   :: forall s. MVec s -> ST s (Eval Double)           -- f(x)
+  , sense       :: Sense                                            -- as §5.1: Maximize if f is negated
+  , objective   :: forall s. MVec s -> ST s (Eval Double)           -- f(x), minimized
   , gradient    :: forall s. MVec s -> MVec s -> ST s (Eval Double) -- x, ∇f out; returns f(x)
   , constraints :: forall s. MVec s -> MVec s -> ST s (Eval ())     -- x, c(x) out (rows)
   , jacValues   :: forall s. MVec s -> MVec s -> ST s (Eval ())     -- x, J's values out (nnz)
@@ -2635,13 +2721,15 @@ and the `.nl` reader produces it.
   `NExpr`, the `.nl` reader), put the term in one form, so the DCP check (§12.8) and rule 4's
   sum-of-squares recognizer (§14.10) see the same atoms whichever way the user wrote them: a
   product with a constant on either side is the constant scaling that `*^` builds (§12.5), a
-  quotient by a constant is a scaling by its reciprocal, a product of a term with a hash-identical
-  term and an integer power `2` are the `square` atom (§12.3), constant summands are gathered into
-  one constant, and `negate` is a scaling by `−1`. Without it, `Linear.Matrix.!*` over `NExpr`
-  multiplies through `Num`'s `(*)`, and `e ^ 2` expands to `e * e`, which the DCP check would read
-  as products of two expressions, so idiomatic least squares in an `NModel` would miss rules 2 and
-  4. A property test builds random affine and quadratic terms both through the typed atoms and
-  through `Num` and requires equal hashes.
+  quotient by a constant is a scaling by its reciprocal when that is finite (a quotient by `0`, or
+  by a constant so small that its reciprocal overflows, stays a quotient, so that §14.3's domain
+  rule sees it and no infinite coefficient enters the term), a product of a term with a
+  hash-identical term and an integer power `2` are the `square` atom (§12.3), constant summands are
+  gathered into one constant, and `negate` is a scaling by `−1`. Without it, `Linear.Matrix.!*` over
+  `NExpr` multiplies through `Num`'s `(*)`, and `e ^ 2` expands to `e * e`, which the DCP check
+  would read as products of two expressions, so idiomatic least squares in an `NModel` would miss
+  rules 2 and 4. A property test builds random affine and quadratic terms both through the typed
+  atoms and through `Num` and requires equal hashes.
 - **Hash-consed graph.** Terms are already hashed for memoization (§12.6). The graph is the term
   with shared subterms identified, ordered topologically once.
 - **Reverse mode** [Griewank08] on a tape in `ST`: a forward sweep writes values into a preallocated
@@ -2677,7 +2765,7 @@ data LocalOutcome
   | LocallyInfeasible InfeasiblePoint Measures                -- stationary for the constraint violation
   | BelowLimit        LocalSolution Measures                  -- feasible, objective below the limit
   | Stopped           StopReason BestIterate Measures
-  | Refused           SetupError                              -- a named solver refused (§5.4)
+  | Refused           SetupError                              -- a named solver (§5.4) or multistart refused
 
 data Order = Critical | FirstOrder | SecondOrder
 
@@ -2689,15 +2777,18 @@ data BlackBoxOutcome
 data Evaluated = Evaluated Point Double (Vector Double) (Maybe Double)
 ```
 
-Global search returns `MixedOutcome` (§13.3) unchanged. Its `Bound` is safe and its incumbent is
-verified. Its `Unbounded` constructor is not produced for nonlinear problems, because a ray and a
-point prove nothing there.
+Global search returns `MixedOutcome` (§13.3) unchanged. Its `Bound` is `Safe`, or `WithinTolerance`
+when it rests on the free-variable fallback of §14.8, and its incumbent is verified. Its `Unbounded`
+constructor is not produced for nonlinear problems, because a ray and a point prove nothing there.
 
 - **`LocallyOptimal FirstOrder`**: the verifier measures, in the original space, the KKT
   conditions: stationarity of the Lagrangian, primal feasibility of rows and bounds, complementarity
   of the multipliers, and their signs. Each is relative to the magnitudes of its terms, as in §6.6,
-  at the accuracy preset. A `LocalSolution` holds `x`, the row multipliers and the bound
-  multipliers. The oracle form `f + g` (§5.2) has no rows, and its test is split by units:
+  at the accuracy preset. A `LocalSolution` holds `x`, the objective value, the row multipliers and
+  the bound multipliers. The value is reported in the `Nonlinear`'s `sense`, negated for `Maximize`,
+  as §5.1 does for (P); a `NonlinearProblem` that maximizes compiles to the negated `f` with
+  `sense = Maximize`, and a constant in the objective is part of `f`. The oracle form `f + g` (§5.2)
+  has no rows, and its test is split by units:
   - **Primal:** `x ∈ dom g`, measured as `dist(x, dom g)` against `1 + ‖x‖∞`.
   - **Dual:** with `x̄` the projection of `x` onto `dom g` and `w = −∇f(x̄)`, two tests. Dual
     feasibility: `dist(w, dom g*)` against `ε_abs + ε_rel·‖∇f(x̄)‖∞`. Complementarity: the
@@ -2721,8 +2812,10 @@ point prove nothing there.
     `x̄ = (1, 0, 0)` is not optimal (`(0, 1, 0)` is better by `0.5`), and its gap is `0.5` against
     terms of `10⁹`, which `High` would pass. So for the simplex and the balls, as for the box, the
     gap is written as a sum of nonnegative products, each a distance from `ȳ = x̄ − c` to a face
-    times a multiplier, and each product is tested against `ε_abs` plus an outward-rounded small
-    multiple of `u_mach` times its larger factor's magnitude:
+    times a multiplier, and each product is tested against `ε_abs` plus its own rounding, an
+    outward-rounded small multiple of `u_mach` times the product with each difference in it replaced
+    by the largest magnitude of the two terms it subtracts, as for the box below. On `Δ₃` that is
+    `yᵢ · max(|maxⱼ vⱼ|, |vᵢ|)`, about `10⁹`, not the factors `1` and `0.5` themselves:
     -  simplex `{y ≥ 0, Σyᵢ = R}`: `Σᵢ yᵢ (maxⱼ vⱼ − vᵢ)` (above, `0.5` against `≈ 2·10⁻⁷`,
       rejected);
     - `ℓ∞` ball of radius `R`: `Σᵢ |vᵢ| (R − sgn(vᵢ) yᵢ)`;
@@ -2809,8 +2902,8 @@ point prove nothing there.
 - **`LocallyInfeasible`** is not a proof. It is a point where the constraint violation is positive
   and stationary, which is what a restoration phase that fails can show. Its name says so, and it
   carries the violation and its stationarity measure.
-- **`BelowLimit`** replaces "unbounded": a verified feasible point whose objective is below a limit
-  (default `−10²⁰`, Ipopt's convention).
+- **`BelowLimit`** replaces "unbounded": a verified feasible point whose minimized objective `f` is
+  below a limit (default `−10²⁰`, Ipopt's convention).
 - **`BestFound`** reports the best observed point: for noisy problems, the observed point with the
   best posterior mean, with that mean and its standard deviation. The constraint values are as
   observed. Nothing is claimed about optimality.
@@ -2910,8 +3003,10 @@ near a minimum already found. The result is the best `LocalOutcome`, with the di
 in the report. Its claim stays local. Multistart drives local solvers and builds outcomes through
 `Nesterov.Verify`, so it is not a solver: it is `Nesterov.Frontend.Multistart`, which rule 3 of §2.6
 lets import the local solvers, and which rule 2 does not bar from `LocalOutcome` and `Report`. It is
-reached through `NLSettings`' `starts` (default `1`, no multistart): rules 5–7 of §14.10 and
-`minimizeLocal` run it when `starts > 1`, and the plan says so.
+reached through `NLSettings`' `starts` (default `1`, no multistart): rules 4–7 of §14.10,
+`minimizeLocal` and `minimizeLsq` run it when `starts > 1`, and the plan says so. The sequence needs
+a finite box, so `starts > 1` with a variable that has an infinite bound is `Refused` (§14.4) with a
+`SetupError` naming the variable, never a start at `±∞` or `NaN`.
 
 ### 14.7 Sequential convex methods and several objectives
 
@@ -3001,20 +3096,21 @@ search.
   unbounded variable's entry in the dual residual `r_d` is exactly zero. Second, every cone block
   whose slack involves the variable has `d̄_b = 0`, because an epigraph variable also enters the
   slack `s = b − Ax`, and an unbounded slack makes the penalty `d̄_b · sup ‖s_b‖₂` of §13.3
-  infinite. Third, the variable is outside the support `S` of `P`, so the quadratic correction
-  `½ε · max ‖x_S − x̃_S‖₂²` of §13.3 does not reach it; an epigraph variable always is, since
+  infinite. Third, the variable is outside the support `S` of `P`, so the quadratic correction `½ε ·
+  max ‖x_S − x̃_S‖₂²` of §13.3 does not reach it; an epigraph variable always is, since
   canonicalization keeps only the quadratic terms of the objective in `P`. When all three hold,
   every term of the correction that multiplies the infinite bound has a factor exactly zero and is
-  left out (§13.3). A node with a bound of `−∞` is branched, never pruned. A variable that is
-  unbounded because it occurs only linearly or in convex terms, and not because of a pole, is the
-  free variable of §13.3: when the three conditions fail for it, as they do whenever `(r_d)ⱼ` is a
-  rounding-sized `10⁻¹⁶` rather than `0.0`, the node uses §13.3's fallback, the verified dual
-  objective of a `Solved` relaxation, and its bound is `WithinTolerance`. It may be pruned on, as in
-  §13.3, so the search finishes, and the outcome's rigour says the bound is not proved. Likewise a
-  node is closed as infeasible only when its certificate's interval check of §13.3 succeeds, or when
-  outward-rounded bound tightening empties its box, which is a proof by itself and is logged as
-  such; a certificate that passes only to `ε_inf` is branched on, not trusted. So every node bound
-  and every closure is `Safe`, and a problem whose optimum is at a pole, such as `min log x` over
+  left out (§13.3). A node with a bound of `−∞` is branched, never pruned, unless the search stops
+  on an unbounded relaxation (below). A variable that is unbounded because it occurs only linearly
+  or in convex terms, and not because of a pole, is the free variable of §13.3: when the three
+  conditions fail for it, as they do whenever `(r_d)ⱼ` is a rounding-sized `10⁻¹⁶` rather than
+  `0.0`, the node uses §13.3's fallback, the verified dual objective of a `Solved` relaxation, and
+  its bound is `WithinTolerance`. It may be pruned on, as in §13.3, so the search finishes, and the
+  outcome's rigour says the bound is not proved. Likewise a node is closed as infeasible only when
+  its certificate's interval check of §13.3 succeeds, or when outward-rounded bound tightening
+  empties its box, which is a proof by itself and is logged as such; a certificate that passes only
+  to `ε_inf` is branched on, not trusted. So every closure is `Safe`, every node bound is `Safe`
+  except one from that fallback, and a problem whose optimum is at a pole, such as `min log x` over
   `[0, 1]`, ends with the bound `−∞` rather than an invented one.
 - **Minimum width.** Branching toward a pole never closes a node, and the default node and time
   limits are none (§13.6). `GlobalSettings` therefore has a minimum box width, relative to the root
@@ -3026,6 +3122,25 @@ search.
   (§5.4). `min log x` over `[0, 1]` thus ends after about thirty bisections, with an incumbent near
   `0`, the bound `−∞`, `Safe`, and `MinimumWidth`. The width is checked against interval bounds, so
   a stop is never a claim about the optimum.
+- **Unbounded relaxations.** A linear or convex variable may be unbounded, so a node's relaxation can
+  be `DualInfeasible`, with a ray `d` and the bound `−∞`. Two cases differ:
+  - `d` moves a variable of a nonconvex term or an auxiliary variable of one, as at a pole. Branching
+    can tighten that term, so the node is branched as above.
+  - `d` is zero on all of them: with those entries set to zero, it still passes §6.6's test of a dual
+    certificate. Then no branching on a nonconvex term helps. Every row that changes between nodes
+    holds only those variables, on which `d` is zero, so `d` is a ray at every node whose relaxation
+    is feasible. Nor does branching on an integer variable that `d` moves, since the child on the
+    unbounded side keeps the ray.
+
+  In the second case the bound of any node that holds a feasible point is `−∞` for good, and only a
+  proof of infeasibility or an incumbent is left to find. If there is an incumbent, the search stops
+  at once, with `Feasible`, the bound `−∞` and `UnboundedRelaxation` (§5.4). If there is none, the
+  search goes on with a zero objective in the relaxations and in the local solver. It ends with that
+  same outcome at its first incumbent, whose value is reported under the original objective, or
+  with `Infeasible` when every leaf is closed, or at a limit or `MinimumWidth` with `NoIncumbent`.
+  `min −t + sin x` with `t ≥ 0` and `x` in `[0, 1]` thus stops at the root, where bisecting `x` to the
+  minimum width would take about `10⁹` nodes. The outcome is not `Unbounded` (§14.4): the ray holds
+  to a tolerance, and stopping on it claims nothing, because the bound `−∞` is always true.
 - **Incumbents**: the local NLP solver of §14.6 at selected nodes, with integers fixed. The
   heuristics of §13.5 run over the relaxation. Every incumbent is verified in the original space at
   the accuracy preset (§13.3).
@@ -3163,19 +3278,20 @@ the matrix atoms (`lambdaMax`, `lambdaMin`, `nuclearNorm`, `sigmaMax`, `logDet`,
 nowhere to go: `Nonlinear` has scalar rows `l ≤ c(x) ≤ u` only, §14.3 gives these atoms no
 evaluation with derivatives and no interval extension, and the global solver's incumbents come
 from the local solver (§14.8). The graph records which leaves are conic-only, and a graph that
-holds one is not compiled to `Nonlinear` and not given to spatial branch and bound, whatever route
-would take it there: failing rule 2, having integer variables (which select spatial branch and
-bound before rule 2 is tried), or being passed to `solveGlobal` or `solveGlobalM`, which skip the
-rules. The plan, or `solveGlobal`'s own check, is `Unsupported` with a reason naming the construct
-and the constraint (§5.4). Rule 1
-does not get around this: a solver the user names that is not a convex-core solver gets the same
-`Unsupported` for such a graph, and a named convex-core solver is used only if the graph passes
-rule 2's check. `solveNonlinear` reports it as `Global (unsolved reason)` (§13.3), the outcome
-that claims nothing (`NoIncumbent` with the `Safe` bound `−∞`), because `LocalOutcome` has no
-constructor without a point and `Stopped` would need a `BestIterate` that was never computed. A
-user who needs one in a nonconvex model writes it in a smooth form (an eigenvalue bound as a scalar
-constraint, say) or keeps the model DCP. A DCP-valid graph with integer variables could go to §13's
-mixed-integer conic search instead of spatial branch and bound; that refinement is not planned.
+holds one is not compiled to `Nonlinear` and not given to a global search, whatever route would take
+it there: failing rule 2, having integer variables (which select outer approximation or spatial
+branch and bound before rule 2 is tried), or being passed to `solveGlobal` or `solveGlobalM`, which
+skip the rules. The plan, or `solveGlobal`'s own check, is `Unsupported` with a reason naming the
+construct and the constraint (§5.4). Rule 1 does not get around this: a solver the user names that
+is not a convex-core solver gets the same `Unsupported` for such a graph, and a named convex-core
+solver is used only if the graph passes rule 2's check. `solveNonlinear` reports it as
+`Global (unsolved reason)` (§13.3), the outcome that claims nothing (`NoIncumbent` with the `Safe`
+bound `−∞`), because `LocalOutcome` has no constructor without a point and `Stopped` would need a
+`BestIterate` that was never computed. A user who needs one in a nonconvex model writes it in a
+smooth form (an eigenvalue bound as a scalar constraint, say) or keeps the model DCP. A DCP-valid
+graph with integer variables goes to §14.8's outer approximation. One that also holds a conic-only
+leaf could go to §13's mixed-integer conic search instead of being `Unsupported`; that refinement is
+not planned.
 
 A start point is required for rules 4–7 when no bounds give one. Otherwise the projection of zero
 onto the bounds is used, and the analysis warns.
@@ -3292,15 +3408,18 @@ solveGlobalM :: GlobalSettings -> (forall m. NModel m (NObjective m, Query 'NoDu
   vector is a `resolveWith`; a `CompileError` (`NotDpp` among them) is returned before any solve.
   Each `Objective` keeps its sense: a `maximize` term enters a weighted sum negated and an
   ε-constraint as `fᵢ ≥ εᵢ`, so a weight is always nonnegative and a bound always a floor or a
-  ceiling in the objective's own direction. A weight or bound vector of the wrong length, a
-  negative or non-finite weight, or an index out of range is a `ParamError` in that point's
-  `outcome`, as `resolveWith` gives it. `objectives` is evaluated from the verified point, since
-  `Solution` holds only the scalarized value, and the dominance filter compares those vectors
-  across points, marking rather than dropping, so every input vector has its point.
+  ceiling in the objective's own direction. A weight or bound vector of the wrong length
+  (`WrongLength`), a negative weight, or a weight or bound that is not finite is a `ParamError` in
+  that point's `outcome`. `paretoEpsilon`'s index chooses the objective the model is compiled with,
+  so one out of range is the `CompileError` `NoSuchObjective`, and there are no points. `objectives`
+  is evaluated from the verified point, since `Solution` holds only the scalarized value, and the
+  dominance filter compares those vectors across points, marking rather than dropping, so every
+  input vector has its point.
 - `NLModelOutcome a` has the shape of `NLOutcome`: `ModelOutcome a`, a local outcome, or
   `MixedModelOutcome a`, according to the rule of §14.10 that ran, plus its own
   `Invalid ProblemError` for a model that fails before any rule runs, such as a bad `startAtN`.
-  A model with `intVariable` goes to spatial branch and bound. `a` exists under `Solved`,
+  A model with `intVariable` goes to a global search, outer approximation or spatial branch and
+  bound (§14.10). `a` exists under `Solved`,
   `LocallyOptimal`, `Optimal`, `Feasible`
   and `Unbounded`, and nowhere else.
 
@@ -3367,12 +3486,12 @@ problems read directly. MINLPLib distributes `.nl` files, so the global sets nee
 
 | # | Guarantee | Mechanism |
 | :--- | :--- | :--- |
-| 15.1 | Scaled and original quantities are never mixed; a solver's claim cannot be returned without being mapped back | A phantom `space` index on `Problem`, `Claim` and vectors; `backward` is the only function between spaces (§6.5) |
+| 15.1 | Scaled and original quantities are never mixed; a solver's claim cannot be returned without being mapped back | A phantom `space` index on `Problem`, `Claim` and vectors; `enter` and `leave` are the only functions between spaces, and `leave` runs every `backward` of the stack it is given (§6.5) |
 | 15.2 | An `Outcome` is always verified | Its data constructors are in `Nesterov.Outcome.Internal`, imported only by `Nesterov.Verify` and by `Nesterov.Outcome` (which defines the read-only synonyms and exports no constructor), and `verify` is the only function that makes one with a point or a certificate (§6.6); `refused` makes the point-free `Refused` (§5.4). Everyone else matches on unidirectional pattern synonyms exported from `Nesterov.Outcome`, which can read an outcome but not build one, so `Measures` taken from one outcome cannot be put into another. The same holds for `LocalOutcome` and `MixedOutcome` (§14.4, §13.3), which `Nesterov.Verify` builds from a claim or a search log (`verifyMixed`, `unsolved`). The `Report` is not evidence and is not part of an outcome; front ends return it beside one, in a `Result` (§5.4) (§2.6 rules 2, 4) |
 | 15.3 | Dimensions agree inside the library | Phantom dimension tags introduced by one rank-2 function after validation (§4.1) |
 | 15.4 | Row and column indices are not confused, nor original and presolved indices | Newtypes per index space |
 | 15.5 | A `Problem` is well-formed | Parse, don't validate: `mkProblem` is the only constructor (§5.1) |
-| 15.6 | No thunks in iterates or workspaces | `StrictData` in every record-defining module; unboxed arrays |
+| 15.6 | No thunks in iterates or workspaces | `StrictData` in every record-defining module; unboxed arrays. `Problem`'s `convex` (§5.1) is the one field marked lazy |
 | 15.7 | A session's handle does not escape, and a model's expressions do not | Rank-2 regions (§11.4, §12.6) |
 | 15.8 | A program that is not DCP does not compile | §12 |
 | 15.9 | Results exist only when solved | `Outcome` and `ModelOutcome` are sums carrying their evidence (§5.4) |
@@ -3662,8 +3781,9 @@ matrices, and D-deferred-1 covers a foreign backend if it is missed.
 
 A relaxation whose coefficients were rounded the wrong way can cut off the global optimum, and
 nothing visible fails. *Mitigation:* relaxation coefficients and interval bounds are rounded outward
-(§14.8); the global solver's node bounds are always `Safe` (D17); the exhaustive tests of §14.12;
-known optima checked in every campaign.
+(§14.8); the global solver's node bounds are `Safe`, or marked `WithinTolerance` where a variable
+outside every nonconvex term is unbounded (D17); the exhaustive tests of §14.12; known optima
+checked in every campaign.
 
 ### 19.11 Black-box methods are judged statistically
 
@@ -3695,7 +3815,7 @@ measures quality over many seeds against the references (§14.12).
 | D14 | Tolerances are presets with a reduced tier, not independent knobs | §6.6 |
 | D15 | The packages, split on dependency divergence | §2.1 |
 | D16 | Mixed-integer programming is in scope (2026-12-03): MILP, convex MIQP and mixed-integer conic, with SOS, semi-continuous variables and disjunctions, after release 0.1 | §13 |
-| D17 | A node is pruned on a verified certificate or a bound, each with its rigour recorded (a certificate closure is `Safe` only when interval evaluation over the node's box proves it); the outcome's rigour is the weakest it rests on, and the global solver's bounds are always `Safe`; an incumbent is verified in the original space after polishing | §13.3, §14.8 |
+| D17 | A node is pruned on a verified certificate or a bound, each with its rigour recorded (a certificate closure is `Safe` only when interval evaluation over the node's box proves it); the outcome's rigour is the weakest it rests on, and the global solver's bounds are `Safe` except where an unbounded variable outside every nonconvex term forces the free-variable fallback, `WithinTolerance`; an incumbent is verified in the original space after polishing | §13.3, §14.8 |
 | D18 | Nonconvex optimization is in scope (2026-12-09), after release 0.2: local NLP, trust regions, nonlinear least squares, the convex–concave procedure, multi-objective scalarization, black-box methods with Bayesian optimization, spatial branch and bound, and MINLP | §14 |
 | D19 | Claims are graded: convex outcomes, `LocalOutcome`, `MixedOutcome` for global and mixed-integer search, `BlackBoxOutcome`; no outcome says more than its method proves | §1.1, §14.4 |
 | D20 | Derivatives come from automatic differentiation over the expression graph, not from differentiating Haskell functions; the term moves to `Nesterov.Expr`, and the modelling package is renamed `nesterov-model` | §2.1, §14.3 |
@@ -3708,7 +3828,7 @@ measures quality over many seeds against the references (§14.12).
 | D27 | The untyped term, its value-level DCP check, canonicalization and parameter maps live in `nesterov`; `nesterov-model` is the typed facade over them (2026-12-10) | §2.1, §12.6–§12.8 |
 | D28 | A sparse symmetric indefinite LDLᵀ with `1×1` and `2×2` pivoting, delayed pivots and exact inertia, before M18; it replaced D-deferred-12 on 2026-12-10, because the factorization without pivoting cannot factor the NLP KKT matrix or the verifier's | §4.3, §14.4, §14.6 |
 | D29 | DPP is checked at `compile` over the untyped term, not by the types: parameters are typed only by their declared sign and restricted to linear-coefficient and constant positions, and `resolveWith` checks each assignment's sign and finiteness (2026-12-11) | §12.7 |
-| D30 | Convexity of `P` is tested on `P` alone (diagonal signs, zero rows, a shifted all-positive LDLᵀ on its support), by the front end before setup and by the verifier before `Solved`; never inferred from the KKT factorization, whose constraint term masks negative curvature | §5.1, §6.6 |
+| D30 | Convexity of `P` is tested on `P` alone (diagonal signs, zero rows, a shifted all-positive LDLᵀ on its support), by the front end before setup and by the verifier before `Solved`; never inferred from the KKT factorization, whose constraint term masks negative curvature. When that LDLᵀ is over the memory budget the solve still runs, and its point is `Stopped ConvexityUnproved`, never `Solved` | §5.1, §6.6 |
 
 ### 20.2 Deferred
 

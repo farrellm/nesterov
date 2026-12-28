@@ -194,7 +194,8 @@ Exit: §16.1 passes; the numeric LDLᵀ is within 2× of QDLDL on the benchmark 
   of QDLDL: header and notices row; `nesterov-linalg`'s `license` becomes `BSD-3-Clause AND
   Apache-2.0`, with QDLDL's licence text in `license-files` and its NOTICE file, if it has one, in
   `extra-doc-files` (DESIGN §22.3 item 2); `scripts/check-notices.py` gains that check.
-- The inertia mode of §4.3 (D24): wrong-sign or small pivots reported, not replaced. It is a test
+- The inertia mode of §4.3 (D24): wrong-sign or small pivots reported, not replaced, with the
+  threshold for "small" an argument, zero for the convexity test. It is a test
   of quasidefiniteness; on `P` alone, shifted and with every sign `+`, it is the convexity test of
   §5.1 (D30, M2.4), never run on a KKT matrix for that purpose. Nonconvex problems use M1.13.
 - Properties against the dense reference, including quasidefinite, singular and indefinite inputs;
@@ -272,8 +273,9 @@ rejects perturbed ones (§18).
 
 ### M2.2 The conic problem
 
-- `Problem` with the phantom `space` index, `'Original` or `'Working`, and `enter` and `leave`
-  between them in `Nesterov.Problem.Original` (§6.5, §15.1); its `offset` and `sense` fields (§5.1)
+- `Problem` with the phantom `space` index, `'Original` or `'Working`, and `enter` from the first to
+  the second in `Nesterov.Problem.Original` (§6.5, §15.1; `leave` follows in M2.6); its lazy
+  `convex` field, which M2.4 fills; its `offset` and `sense` fields (§5.1)
   and its `structure` field, with `lsq` forming `P` and `q` from `(D, y, c)` (§5.1); `mkProblem` and
   `ProblemError`, the infinite-bound rule with `infinityBound` and the replacements, returned and
   kept in the problem, for `Box` bounds and for single-variable `NonNeg` rows on both sides,
@@ -288,14 +290,15 @@ rejects perturbed ones (§18).
 
 ### M2.3 Outcomes
 
-- `Claim`, `Solution`, the two certificates, `Measures`, `Outcome`, `StopReason` with `NodeLimit`,
-  `MinimumWidth` and `Unsupported`, `Report` with the problem's replacements, and `Result`, which
-  carries the report beside the outcome (§5.4).
-  The data constructors in `Nesterov.Outcome.Internal`; unidirectional pattern synonyms for reading
-  defined in and exported from `Nesterov.Outcome`, which imports `.Internal` and exports no
-  constructor (§2.6 rule 4, §15.2); a should-not-compile fixture that builds an `Outcome` outside
-  `Nesterov.Verify` from what `Nesterov.Outcome` exports; the layering allow-list for `.Internal`
-  is `Nesterov.Verify` and `Nesterov.Outcome`, with a `reported` fixture for any other importer.
+- `Claim`, `Solution`, the two certificates, `Measures`, `Outcome`, `StopReason` with
+  `ConvexityUnproved`, `NodeLimit`, `MinimumWidth`, `UnboundedRelaxation` and `Unsupported`,
+  `Report` with the problem's replacements, and `Result`, which carries the report beside the
+  outcome (§5.4). The data constructors in `Nesterov.Outcome.Internal`; unidirectional pattern
+  synonyms for reading defined in and exported from `Nesterov.Outcome`, which imports `.Internal`
+  and exports no constructor (§2.6 rule 4, §15.2); a should-not-compile fixture that builds an
+  `Outcome` outside `Nesterov.Verify` from what `Nesterov.Outcome` exports; the layering allow-list
+  for `.Internal` is `Nesterov.Verify` and `Nesterov.Outcome`, with a `reported` fixture for any
+  other importer.
 
 ### M2.4 The verifier
 
@@ -307,11 +310,11 @@ rejects perturbed ones (§18).
   `ε_inf` (a `Box` `v` row's share counted through `z_t`, which is lowered with it; a non-scalar
   cone block zeroed whole when its share is below `ε_inf`; dual snapping also on failing
   non-scalar blocks; primal snapping also on non-scalar blocks that fail their cone test and `Box`
-  blocks that fail their `t`-row test, with `z_t` reset to `completeDual`'s value within the
-  threshold), the threshold `|bᵀz|` or `|qᵀx|` frozen before the pass, the `Box` share `ρᵢ`
-  summed over finite sides only, and renormalization, the tests applied unchanged to the result,
-  which is reported; a `Box` block's `t`-row inequality tested in the units of `bᵀz`, whatever `z_t`
-  the claim carries.
+  blocks that fail their `t`-row test, whether or not a column fails, with `z_t` reset to
+  `completeDual`'s value within the threshold), the threshold `|bᵀz|` or `|qᵀx|` frozen before the
+  pass, the `Box` share `ρᵢ` summed over finite sides only, and renormalization, the tests applied
+  unchanged to the result, which is reported; a `Box` block's `t`-row inequality tested in the units
+  of `bᵀz`, whatever `z_t` the claim carries.
 - Tests of snapping (§6.6), on certificates with the small positive entries an interior-point method
   leaves: `x₁ = 1, x₁ = 2, x₂ ≥ 0` (primal); `min −x₂` subject to `x₁ + x₃ = 1, x ≥ 0`, and
   `min ½x₁² − x₂` subject to `x ≥ 0` (dual); a dual certificate with `xⱼ = −10⁻¹⁶` on a bound row;
@@ -325,12 +328,21 @@ rejects perturbed ones (§18).
   entry of a `SecondOrder` block that carries separation out of `K*` is caught by the block test.
   Snapping is unchanged by the `2⁴⁰` scalings below.
 - `Nesterov.Convexity.convexity` (§5.1, D30): diagonal signs, zero rows off the support, and the
-  shifted all-`+` inertia-mode LDLᵀ of `P_SS + δI` through M1.6, skipped when `structure` holds
-  `leastSquares`. `verify` returns `Solved` only when it passes, and `Stopped NotConvex` with the
+  shifted all-`+` inertia-mode LDLᵀ of `P_SS + δ·diag(P_SS)` through M1.6, skipped when `structure`
+  holds `leastSquares`; its result kept in the `Problem`'s lazy `convex` field, so it runs at most
+  once per problem. `verify` returns `Solved` only when it passes, and `Stopped NotConvex` with the
   point otherwise; the certificates do not call it. Tests: `minimize −½x² + x`, `x ≥ 0` at
   `(0, 0, 1)` is `Stopped NotConvex`, though every test of §6.6 holds exactly; `P = [−10⁻⁹]` is
   rejected; an LP (`P = 0`), `P = diag(1, 0)` and a rank-one `DᵀD` built without `structure` pass;
-  a zero diagonal entry with a nonzero in its row is rejected.
+  `P` with the diagonal block `10²⁰` beside the block `[[1, 2], [2, 1]]` is rejected, and the
+  verdict is unchanged by scaling the variables by powers of two; a zero diagonal entry with a
+  nonzero in its row is rejected.
+- `convexityWithin` (§5.1): the predicted size of the factor from the symbolic analysis of M1.4, and
+  `Unproved` when it is over the budget, which `verify` takes as an argument. Tests: with a budget
+  below the factor of a 3D-grid Laplacian `P`, an optimal point is `Stopped ConvexityUnproved` with
+  passing `Measures`, and no numeric factorization runs; the same point is `Solved` with a larger
+  budget, in either order of evaluation; a negative diagonal entry is still `NotConvex`;
+  certificates are unaffected; `structure` with `leastSquares` is `Solved` at any budget.
 - `verify` takes a `Claim 'Original` and is the only function that returns an `Outcome` with a
   point or certificate; it builds the outcome from exactly the values it measured, not from solver
   state (§6.6, §3.7, §15.2). `refused :: SetupError -> Outcome` gives the point-free `Refused` for
@@ -345,7 +357,8 @@ rejects perturbed ones (§18).
   `z = (z_t, z_v) = (−1, 0)` on a feasible finite `Box` rejected; a certificate with an inactive
   one-sided `Box` bound `x₂ ≥ 0` snapped without a `NaN`; on `x₁ + x₂ = 1, x₁ + x₂ = 2`, a
   multiplier `−10⁻¹⁶` on an inactive finite `Box` row `x₂ ∈ [0, 1]` accepted after snapping though
-  no column fails (and, as a fixture run with M5.1, `(0, −10⁻¹⁶)` on an inactive `SecondOrder 2`
+  no column fails, and also beside an unrelated column that does fail and is snapped in the same
+  pass (and, as a fixture run with M5.1, `(0, −10⁻¹⁶)` on an inactive `SecondOrder 2`
   block); a certificate with a `NonNeg` multiplier of `−10⁻¹⁶` accepted; a violation in one row of a
   `Zero` block not hidden by scaling up another row of that block.
 
@@ -356,7 +369,8 @@ rejects perturbed ones (§18).
 
 ### M2.6 The transformation stack and scaling
 
-- The `forward`/`backward` interface of §6.5.
+- The `forward`/`backward` interface of §6.5, and `leave` in `Nesterov.Problem.Original`, which
+  takes the list of `Inverse`s and runs every `backward` itself.
 - Ruiz equilibration as its first instance (§6.4), with cone-compatible row factors rounded to
   powers of two; a property that the scaled entries equal `rᵢ dⱼ aᵢⱼ` exactly.
 - Property: `backward` of an exact solution is an exact solution.
@@ -370,7 +384,8 @@ rejects perturbed ones (§18).
 
 - `Nesterov.IO.Mps`: free and fixed MPS with ranges, bounds and negative-upper-bound conventions,
   and the QPS quadratic section; the objective row's `RHS` entry read into `offset` and
-  `OBJSENSE MAX` into `sense` (§5.1); a writer; round-trip properties, including both.
+  `OBJSENSE MAX` into `sense`, with the reader negating `P`, `q` and `offset` (§5.1); a writer;
+  round-trip properties, including both.
 
 ### M2.8 The oracle form
 
@@ -429,9 +444,9 @@ returns a verified certificate (§18).
 ### M3.4 Termination, certificates and `solve`
 
 - The in-solver tests of §7.4.
-- The first `solve`: the convexity test of §5.1 (M2.4) before setup, `Stopped NotConvex` without
-  a solve when it fails; scale, run, unscale, verify, and resume with tightened tolerances when
-  only unscaling failed (§6.6).
+- The first `solve`: the convexity test of §5.1 (M2.4) before setup, `Stopped NotConvex` without a
+  solve when it fails, and a warning in the `Report` when it is `Unproved`; scale, run, unscale,
+  verify, and resume with tightened tolerances when only unscaling failed (§6.6).
 - Tests: infeasible and unbounded problems return verified certificates, including M2.4's LP and
   QP snapping cases solved from scratch, whose certificates keep positive inactive multipliers;
   its `Box` case follows in M3.6, and its cone cases in M5.1 and M5.7.
@@ -809,7 +824,9 @@ and `10⁴`, as pinned in M7.1, solved to gradient tolerance (§18).
   translated by `c = 10¹⁰` gives the same verdict as untranslated, at points whose
   translation is exact in `Double`; a point that is
   not stationary fails; for the simplex and the `ℓ₁`, `ℓ∞` and `ℓ₂` balls, the gap tested as the
-  sum of nonnegative products of §14.4, each against `ε_abs` and its rounding, so the vertex
+  sum of nonnegative products of §14.4, each against `ε_abs` and its rounding (measured by the terms
+  its differences subtract, with a test that a minimizer whose `v` of size `10⁹` is off by one ulp
+  passes), so the vertex
   `(1, 0, 0)` of `Δ₃` under `f = (−10⁹ + 0.5)x₁ − 10⁹x₂` and the point at angle `10⁻⁴` on the
   `ℓ₂` ball of radius `10¹⁰` under `f = −x₁` are rejected at `High`; a point within rounding of a
   minimizer at a kink or on the boundary of `dom g` passes (`x = 10⁻¹⁵` on `½(x − 0.5)² + |x|`).
@@ -893,9 +910,10 @@ Exit: §16.5 passes; the continuous [CVXPYBench] problems match CVXPY's objectiv
 
 ### M9.1 Indices and the rules
 
-- The kinds, `Comp`, `CompSign` (a `'Zero` sign gives `'Constant`, §12.2), `Plus`, `Flip`, the sign
-  families, `IsConvex`/`IsConcave`/`IsAffine`; `Expr` and `Data` over a hashed `Term`; `Shape`; the
-  `Internal` module and its layering fixture (§12.2).
+- The kinds, `Comp`, `CompSign` (a `'Zero` sign gives `'Constant` on a convex or concave
+  argument, §12.2; a fixture that a helper polymorphic in the sign of an affine argument compiles),
+  `Plus`, `Flip`, the sign families, `IsConvex`/`IsConcave`/`IsAffine`; `Expr` and `Data` over a
+  hashed `Term`; `Shape`; the `Internal` module and its layering fixture (§12.2).
 - The untyped `Term` is `Nesterov.Expr` in `nesterov` from the start (D27), with no dependency on
   `linear`; a layering fixture that `nesterov` imports nothing from `nesterov-model`.
 - `scripts/check-dcp-rejects.sh`, CI step 4, and the first rejected fixtures (§16.5). The prototype
@@ -972,7 +990,9 @@ Exit: §16.5 passes; the continuous [CVXPYBench] problems match CVXPY's objectiv
   given to `^/`, `psd` or `lerp`.
 - `parameter` with `KnownSign`; the DPP check in `compile` (§12.7, D29): `NotDpp` for
   `p₁ *^ (p₂ *^ x)`, `p₁ *^ param p₂` and `minimize (negated (exp (param p)))`, the value-level
-  DCP check rerun with parameters read as `'Affine`, and no error for
+  DCP check rerun with parameters that entered through `param` read as `'Affine` and coefficient
+  parameters as constants of their declared sign, and no error for `p *^ x`, `p *^ norm x` with `p`
+  `'NonNeg`,
   `sumSquares (d !* x - param y)`, `max x (param p) <=. 1` and `exp (param p) <=. x`, whose
   parameter-only arguments get an auxiliary column `u = p`; `w *^ quadrance (d !* x ^-^ constant y)`
   re-solved for several `w`, including `w = 0`, with `P`'s pattern unchanged; a quadratic form whose
@@ -1011,6 +1031,8 @@ set (§18).
   for rule 3's guards: constrained least squares, NNLS with `c ≠ 0`, a lasso with `c ≠ 0` and a
   constrained lasso each fall through to the general rules, keeping `structure`, and an
   equality-only least-squares problem with `c ≠ 0` goes to rule 2's linear solve.
+- A test that a QP sent to rule 9 with a convexity factorization over the budget runs indirect ADMM,
+  ends `Stopped ConvexityUnproved` and starts no fallback (§5.1, §11.3).
 
 ### M10.4 Thresholds
 
@@ -1024,7 +1046,12 @@ set (§18).
 - No presolve and no dualizer in a session, and `structure` dropped when it starts, so its plan
   never chooses 10.3 or 10.4; `update` mapped through the scaling with its factors fixed (§11.4);
   the test of §11.4 that an update invalidating a reduction presolve would have made still
-  verifies.
+  verifies. `update` refills the problem's `convex` field (§5.1) only when it changes `P`, with a
+  test that a `resolve` after an update of `q` alone runs no convexity factorization.
+- `maximizing :: Update -> Update` (§11.4), which negates `P`, `q` and `offset` and nothing else.
+  Tests: a session on an `OBJSENSE MAX` file, updated through `maximizing` with new `q` and `offset`,
+  gives the outcome and objective value of the file rewritten with those coefficients; `maximizing`
+  applied twice changes nothing; an update of `b`, `A` and bounds alone is unchanged by it.
 
 ### M10.6 The oracle form
 
@@ -1169,7 +1196,9 @@ worse than half of HiGHS's (§18).
   the fallback to a verified dual objective, marked `WithinTolerance`; `Bound` with its rigour.
 - `verifyMixed` in `Nesterov.Verify`: the search log's checks of §13.3, with the rigour of `Bound`
   and `Exhausted` as the weakest they rest on; the rigour of a certificate closure by interval
-  evaluation over the node's box (§13.3). Tests: a log that closes the root of §13.3's near-singular
+  evaluation over the node's box (§13.3); the incumbent's value and `Bound` reported with `offset`
+  and in `sense`, with a test that a maximization with an `offset` gives an upper bound and the
+  same gap as its negation. Tests: a log that closes the root of §13.3's near-singular
   example on `z = (1, −1)` gives `Infeasible` with `WithinTolerance`, never `Safe`;
   a certificate on a bounded node whose interval check succeeds closes it `Safe`; a log with one
   leaf pruned on the fallback gives `Optimal` with a `WithinTolerance` bound; an `Infeasible` log
@@ -1224,8 +1253,9 @@ worse than half of HiGHS's (§18).
   (§13.6); the node problem's `Box` block over every integer or boundable variable, added when the
   search starts (§13.2), its `l` and `u` changed at each node through M10.5's `update`, which
   M13.11 wraps as `changeBounds`.
-- The quadratic terms' factorization below shares its support and shifted LDLᵀ with M2.4's
-  `Nesterov.Convexity`, adding the outward-rounded bound `η`.
+- The quadratic terms' factorization below shares its support and LDLᵀ code with M2.4's
+  `Nesterov.Convexity`, with a uniform shift `δI` in place of the relative one and the
+  outward-rounded bound `η` added.
 - The quadratic terms of the safe bound (§13.3): `P_SS ⪰ −εI` on the support `S` of `P` proved once
   per problem by a Cholesky factorization of `P_SS + δI` with an outward-rounded bound `η` on its
   backward error, and `ε = δ + η`; the dual base `−½x̃ᵀPx̃ − bᵀz̃`, the residual `Px̃ + Aᵀz̃ + q`,
@@ -1280,17 +1310,21 @@ MIP problems match (§18).
 ### M14.3 Disjunctions
 
 - `Disjunction` in `MixedProblem`; branching on disjuncts; big-M from bounds under the limit; the
-  perspective hull [Balas79, CeriaSoares99]; the verifier's disjunction check.
-- Tests: the three treatments give the same outcome on small disjunctive problems.
+  perspective hull [Balas79, CeriaSoares99]; the verifier's disjunction check, at the preset.
+- Branching only when a disjunct's variable has an infinite bound (§13.4); a child node adds its
+  disjunct's rows, cones and auxiliary variables and rebuilds the node solver's session.
+- Tests: the three treatments give the same outcome on small bounded disjunctive problems; an
+  unbounded one is branched on.
 
 ### M14.4 `MixedModel`
 
-- `intVar`, `boolVar` with its `Binary` handle, `semiCont`, `semiInt`, `sosVar`, `sos1`, `sos2`,
-  `disjunction`, `implies` on a `Binary` only, `liftModel`; a disjunct holding a nonlinear atom
-  is `Invalid` until M17.2's interval evaluation bounds its auxiliary variables (§13.7), with a
-  test; `solveMixed` with `Query 'NoDuals`, `MixedModelOutcome` (§13.7) with `Invalid`, with
-  should-not-compile fixtures for integer constructs in `Model`, for `dual` in `MixedModel`, and for
-  `dual` on a handle lifted by `liftModel` (§12.6, §15.11).
+- `intVar`, `boolVar` with its `Binary` handle and `unpackBinary`, `semiCont`, `semiInt`, `sosVar`,
+  `sos1`, `sos2`, `disjunction`, `implies` on a `Binary` only, `liftModel`; a disjunction holding
+  a nonlinear atom is branched on until M17.2's interval evaluation bounds its auxiliary variables
+  (§13.7), with a test that `disjunction [norm x <=. 1, norm (x ^-^ c) <=. 1]` over an unbounded `x`
+  reaches the known optimum; `solveMixed` with `Query 'NoDuals`, `MixedModelOutcome` (§13.7) with
+  `Invalid`, with should-not-compile fixtures for integer constructs in `Model`, for `dual` in
+  `MixedModel`, and for `dual` on a handle lifted by `liftModel` (§12.6, §15.11).
 - `compileMixed` and `resolveMixedWith` (§13.7), with the DPP and assignment checks of M9.12 and
   the value-dependent reductions of §13.4 and Big-M turned off; a test that a parametrized
   disjunction is never Big-M and that coefficient tightening does not run; a test that a previous
@@ -1347,7 +1381,8 @@ StRD nonlinear regression problem from both starts with at least as many correct
 ### M16.2 Local outcomes and the KKT verifier
 
 - `LocalOutcome` and its first-order test for `f + g` exist from M2.8 and M7; here the KKT tests
-  for rows and bounds and the second-order test are added (§14.4).
+  for rows and bounds and the second-order test are added (§14.4), and `Nonlinear`'s `sense`, in
+  which `LocalSolution`'s objective value is reported (§14.2, §14.4).
 - In `Nesterov.Verify`: the first-order KKT tests at the presets, and the sufficient second-order
   test by the inertia of the unregularized KKT matrix over the equalities and strongly active
   inequalities through M1.13, required to be exactly `(n, m_A, 0)`; a weakly active inequality
@@ -1414,8 +1449,10 @@ met by benchmark (§18).
   M9.6, M9.10, M9.12; D27). This step extends it; the typed layer is unchanged.
 - The nonconvex atoms of §14.3, each with its domain, smoothness flag and derivative rules; the
   normal form of §14.3 in the smart constructors (constant products and quotients as scalings,
-  `e * e` and `e ^ 2` as `square`), with the property that a term built through `Num` and through
-  the typed atoms hashes equal; the hash-consed graph and its topological order.
+  `e * e` and `e ^ 2` as `square`; a quotient by `0`, or by a constant whose reciprocal overflows,
+  left a quotient, with a test that it evaluates to `OutOfDomain`), with the property that a term
+  built through `Num` and through the typed atoms hashes equal; the hash-consed graph and its
+  topological order.
 
 ### M17.2 Interval evaluation
 
@@ -1423,7 +1460,8 @@ met by benchmark (§18).
   rounded operations, and for each libm function its own bound from a per-platform table (§14.3);
   interval convexity of each atom on a box.
 - Bounds for the auxiliary variables of nonlinear atoms in a `MixedModel` disjunct, by interval
-  evaluation over the model's bounds (§13.7), lifting M14.4's `Invalid` for those disjuncts.
+  evaluation over the model's bounds (§13.7), which opens Big-M and the convex hull to those
+  disjunctions; one whose bounds are still infinite stays branched on, with a test.
 - With these, membership in `Exponential*`, `Power*` and `GenPower*` proved by outward-rounded
   evaluation, and §13.3's `d̄_b` for those blocks, which until now made a bound `WithinTolerance`.
   Property: the M13.3 conic-correction property with `Exponential` and `Power` blocks, including
@@ -1449,7 +1487,7 @@ met by benchmark (§18).
   `maximizeN`, `nvalue`, `multiplier`, `asMultiplier`, `NModel`, and compilation to
   `NonlinearProblem` and `Nonlinear` (§14.2, §14.11); `solveNL` and `solveGlobalM` take
   `Query 'NoDuals`, with a should-not-compile fixture for `dual` on a handle lifted by `liftDCP`.
-  `intVariable` waits for M23.3, because only spatial branch and bound can solve it.
+  `intVariable` waits for M23.3, because only a global search (M22.4, M23.2) can solve it.
 - A test that `linear`'s own operators work on `V3 (NExpr m Identity)`, from `unpackN` of an
   `nlVariable` back through `packN` into `(<=.)` and `nvalue`; a test that `startAtN` writes the
   start into the compiled `NonlinearProblem` (its use by a local solve is tested in M18.8), and
@@ -1534,9 +1572,10 @@ points (§18).
 
 - `Nesterov.Frontend.Multistart`, not a solver module (DESIGN §14.6): scrambled Sobol sequences
   [JoeKuo08] in `Nesterov.Random` (M13.9), seeded from settings, for the starts; clustering
-  [RinnooyKanTimmer87]; reached through `NLSettings`' `starts` from `minimizeLocal` and rules 5–7
-  of `planNonlinear`, with a golden plan row. `nesterov-blackbox` imports both from `nesterov`,
-  which cannot import from it (DESIGN §1.3).
+  [RinnooyKanTimmer87]; reached through `NLSettings`' `starts` from `minimizeLocal`, `minimizeLsq`
+  and rules 4–7 of `planNonlinear`, with a golden plan row; `starts > 1` with an unbounded variable
+  is `Refused`, with a test. `nesterov-blackbox` imports both from `nesterov`, which cannot import
+  from it (DESIGN §1.3).
 
 ### M18.10 Campaign
 
@@ -1590,7 +1629,8 @@ simplex beats the dual simplex on the [DIMACS1] set of §17.2 (§18).
   once and re-solved per vector; the dominance filter over each point's objective vector; tests
   that both agree on the supported points of convex problems, that a mixed `minimize`/`maximize`
   list gives the same front as its negation, that a negative weight or a vector of the wrong
-  length is a `ParamError` in that point only, and that a `NotDpp` model is a `CompileError`.
+  length is a `ParamError` in that point only, and that a `NotDpp` model, or an objective index out
+  of range, is a `CompileError`.
 - The bi-objective generators of §14.12 in `nesterov-bench`: fronts equal to the closed forms to
   tolerance, and portfolio points equal to direct solves.
 
@@ -1760,6 +1800,13 @@ the polynomial set above its known optimum (§18).
   `objvar` unbounded above prunes nodes, with a `WithinTolerance` bound if tightening leaves it
   unbounded, and never gives `NaN` in the minimum-width check.
 - `GlobalSettings`' minimum box width and the `MinimumWidth` stop (§14.8, §5.4).
+- The `UnboundedRelaxation` stop (§14.8, §5.4): a relaxation's ray that is zero on every variable and
+  auxiliary variable of the nonconvex terms ends the search when there is an incumbent, and
+  otherwise sets the objective to zero until one is found or the tree is exhausted. Tests, with
+  default settings: `min −t + sin x` with `t ≥ 0` and `x` in `[0, 1]` ends at the root with
+  `Feasible`, the bound `−∞` and `UnboundedRelaxation`; the same with `t` an integer variable, once
+  M23.3 lands; with the constraint `sin x ≥ 2` added it ends `Infeasible`; `min log x` over `[0, 1]`
+  still ends with `MinimumWidth`, since its ray moves the auxiliary variable of `log x`.
 - Tests: the brute-force property for nonconvex box QPs (§14.12); node counts as goldens;
   `min log x` over `[0, 1]` ends with the bound `−∞`, `Safe`, and `MinimumWidth`, with default
   settings; `min −log x` over `[0, 1]` (an epigraph variable in an exponential-cone slack) never
