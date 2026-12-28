@@ -305,29 +305,30 @@ rejects perturbed ones (§18).
 
 - `Nesterov.Verify`: the tests of §6.6 for points and certificates, the presets and their reduced
   tiers (D14). Certificate tests are relative, entry by entry and block by block, and their sums
-  compensated (§6.6). `Zero`, `NonNeg` and `Box` `v` rows tested one row at a time; a
-  certificate's `NonNeg` rows and one-sided `Box` `v` rows clamped onto `K*` before the tests; then
-  one pass of snapping, entries of a failing column or row whose share of `bᵀz` or `qᵀx` is below
-  `ε_inf` (a `Box` `v` row's share counted through `z_t`, which is lowered with it; a non-scalar
-  cone block zeroed whole when its share is below `ε_inf`; dual snapping also on failing
-  non-scalar blocks; primal snapping also on non-scalar blocks that fail their cone test and `Box`
-  blocks that fail their `t`-row test, whether or not a column fails, with `z_t` reset to
-  `completeDual`'s value within the threshold), the threshold `|bᵀz|` or `|qᵀx|` frozen before the
-  pass, the `Box` share `ρᵢ` summed over finite sides only, and renormalization, the tests applied
-  unchanged to the result, which is reported; a `Box` block's `t`-row inequality tested in the units
-  of `bᵀz`, whatever `z_t` the claim carries.
+  compensated (§6.6). `Zero`, `NonNeg` and `Box` `v` rows tested one row at a time; a certificate's
+  `NonNeg` rows and one-sided `Box` `v` rows clamped onto `K*` before the tests; then one pass of
+  snapping, entries of a failing column or row whose share of `bᵀz` or `qᵀx` is below `ε_inf` (a
+  `Box` `v` row's share counted through `z_t`, which is lowered with it; a non-scalar cone block
+  zeroed whole when its share is below `ε_inf`; dual snapping also on failing non-scalar blocks;
+  primal snapping also on non-scalar blocks that fail their cone test and `Box` blocks that fail
+  their `t`-row test, tested after the columns are snapped and whether or not a column failed, with
+  `z_t` reset to `completeDual`'s value within the threshold), the threshold `|bᵀz|` or `|qᵀx|`
+  frozen before the pass, the `Box` share `ρᵢ` summed over finite sides only, and renormalization,
+  the tests applied unchanged to the result, which is reported; a `Box` block's `t`-row inequality
+  tested in the units of `bᵀz`, whatever `z_t` the claim carries.
 - Tests of snapping (§6.6), on certificates with the small positive entries an interior-point method
-  leaves: `x₁ = 1, x₁ = 2, x₂ ≥ 0` (primal); `min −x₂` subject to `x₁ + x₃ = 1, x ≥ 0`, and
-  `min ½x₁² − x₂` subject to `x ≥ 0` (dual); a dual certificate with `xⱼ = −10⁻¹⁶` on a bound row;
-  the three cases of §6.6 that snapping entry by entry would miss: `x₁ = −1` with `x₁ ≥ 0, x₂ ≥ 10`
-  as one `Box` block (primal). It fails without snapping and passes with it. M2.1 has only `Zero`,
-  `NonNeg` and `Box`, so the cases on other cones are written here as fixtures with hand-computed
-  certificates and run when their cones land: `min −x₂` subject to `‖x₁ − 2‖₂ ≤ 1, x₂ ≥ 0` (dual)
-  and the inactive `SecondOrder 2` block with M5.1, `(x₁, 1, −1) ∈ K_exp` with
-  `(x₂, 1, 2) ∈ K_exp` (primal) with M5.7. A vector that is not a certificate, with a failing column
-  whose entries carry the separation (`|bᵢzᵢ|` above the threshold), still fails, and snapping one
-  entry of a `SecondOrder` block that carries separation out of `K*` is caught by the block test.
-  Snapping is unchanged by the `2⁴⁰` scalings below.
+  leaves: `x₁ = 1, x₁ = 2, x₂ ≥ 0` (primal); `min −x₂` subject to `x₁ + x₃ = 1, x ≥ 0`, and `min
+  ½x₁² − x₂` subject to `x ≥ 0` (dual); a dual certificate with `xⱼ = −10⁻¹⁶` on a bound row; the
+  cases of §6.6 that snapping entry by entry would miss: `x₁ = −1` with `x₁ ≥ 0, x₂ ≥ 10` as one
+  `Box` block (primal); §6.6's `Box` block with `x₂ ∈ [0, 1]` and `x₃ ≥ 5`, which passes its `t`-row
+  test until column `x₃` is snapped (primal). It fails without snapping and passes with it. M2.1 has
+  only `Zero`, `NonNeg` and `Box`, so the cases on other cones are written here as fixtures with
+  hand-computed certificates and run when their cones land: `min −x₂` subject to `‖x₁ − 2‖₂ ≤ 1, x₂
+  ≥ 0` (dual) and the inactive `SecondOrder 2` block with M5.1, `(x₁, 1, −1) ∈ K_exp` with `(x₂, 1,
+  2) ∈ K_exp` (primal) with M5.7. A vector that is not a certificate, with a failing column whose
+  entries carry the separation (`|bᵢzᵢ|` above the threshold), still fails, and snapping one entry
+  of a `SecondOrder` block that carries separation out of `K*` is caught by the block test. Snapping
+  is unchanged by the `2⁴⁰` scalings below.
 - `Nesterov.Convexity.convexity` (§5.1, D30): diagonal signs, zero rows off the support, and the
   shifted all-`+` inertia-mode LDLᵀ of `P_SS + δ·diag(P_SS)` through M1.6, skipped when `structure`
   holds `leastSquares`; its result kept in the `Problem`'s lazy `convex` field, so it runs at most
@@ -1644,11 +1645,13 @@ simplex beats the dual simplex on the [DIMACS1] set of §17.2 (§18).
 ### M19.3 Several objectives
 
 - `paretoWeighted` and `paretoEpsilon` with the signatures of §14.11 and `ParetoPoint`, compiled
-  once and re-solved per vector; the dominance filter over each point's objective vector; tests
-  that both agree on the supported points of convex problems, that a mixed `minimize`/`maximize`
-  list gives the same front as its negation, that a negative weight or a vector of the wrong
-  length is a `ParamError` in that point only, and that a `NotDpp` model, or an objective index out
-  of range, is a `CompileError`.
+  once and re-solved per vector; the dominance filter over each point's objective vector; tests that
+  both agree on the supported points of convex problems, that a mixed `minimize`/`maximize` list
+  gives the same front as its negation, that a negative weight or a vector of the wrong length is a
+  `ParamError` in that point only, and that a `NotDpp` model, or an objective index out of range, is
+  a `CompileError`; that `paretoEpsilon` takes `k − 1` bounds, in the order of the other objectives,
+  and gives `WrongLength` for `k`; and that an empty list of objectives is `NoObjectives` from both
+  functions, even with no vectors.
 - The bi-objective generators of §14.12 in `nesterov-bench`: fronts equal to the closed forms to
   tolerance, and portfolio points equal to direct solves.
 

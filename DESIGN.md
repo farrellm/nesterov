@@ -1365,9 +1365,14 @@ tests:
     `(0, −0.307τ, 0.5τ)`, at relative distance `0.61` from `K_exp*` for every `τ`. A block that
     carries more than that share of the separation is snapped entry by entry, as a scalar row is.
 
-  Snapping also runs on each block that fails its own test, whether or not any column, in the block
-  or elsewhere, fails the first: a non-scalar block that fails its cone test, and a `Box` block that
-  fails its `t`-row test.
+  Snapping then runs on each block that fails its own test, whether or not any column, in the block
+  or elsewhere, failed the first: a non-scalar block that fails its cone test, and a `Box` block that
+  fails its `t`-row test. The blocks are tested after the columns have been snapped, on the values
+  that leaves, because a large row of a `Box` block can hide a rounding error in a small one until it
+  is zeroed. On `x₁ + x₂ = 1`, `x₁ + x₂ = 2` with `x₂ ∈ [0, 1]` and `x₃ ≥ 5` in one `Box` block,
+  `z_{v,2} = −5·10⁻¹⁷`, `z_{v,3} = 10⁻⁹` and `z_t = −5·10⁻⁹` pass the `t`-row test, `5·10⁻¹⁷`
+  against `10⁻¹⁶`. Column `x₃` fails, and snapping it leaves `z_{v,3} = z_t = 0`, where the test
+  reads `5·10⁻¹⁷` against `5·10⁻²⁵`. The block then fails and `z_{v,2}` is snapped too.
   Rounding in `backward` (§6.2, §6.3) or in conic splitting (§8.2) leaves such a block, when it
   should be zero, at a size the column test cannot see and the block test cannot forgive: on
   `x₁ + x₂ = 1`, `x₁ + x₂ = 2` and `(1, x₂) ∈ SecondOrder 2`, a multiplier `z_b = (0, −10⁻¹⁶)` gives
@@ -1386,19 +1391,19 @@ tests:
   iterate has `x₁` between `τ` and `3τ`, so `(−Ax)_b = (0, x₁)` is at distance `x₁/√2` from the
   cone, against a scale of `x₁`, while no `P` row or scalar row fails on `x₁`.
 
-Snapping is one pass over the failing columns and blocks, or the failing rows and blocks, so it
-is deterministic and costs one sweep of `A` and `P`. Every share in the pass is compared with
-`|bᵀz|` or `|qᵀx|` as it stood before the pass, after clamping: the threshold is frozen, so the
-order in which entries are zeroed cannot change which ones qualify. The snapped certificate is
-renormalized to `bᵀz = −1` or `qᵀx = −1`, since snapping and clamping both change the separation; if
-the snapped `bᵀz` or `qᵀx` is not negative (many small shares can add up to the whole separation),
-there is nothing to renormalize and the certificate fails. Otherwise every test above is then
-applied to it, unchanged, including the cone tests of the blocks whose entries it zeroed (zeroing
-one entry of a `SecondOrder` or `Exponential` block can leave `K*`, and the block test reports it).
-So snapping never accepts a vector that would fail the tests: it only chooses which vector to test,
-and the reported certificate is the snapped one. It keeps the tests' invariance: scaling row `i` by
-`eᵢ` leaves `bᵢzᵢ` unchanged, scaling column `j` leaves `qⱼxⱼ` unchanged, and scaling `b` or `q`
-scales both sides of its criterion.
+Snapping is one pass, over the failing columns and then the blocks that fail after them, or over the
+failing rows and blocks, so it is deterministic and costs one sweep of `A` and `P`. Every share in
+the pass is compared with `|bᵀz|` or `|qᵀx|` as it stood before the pass, after clamping: the
+threshold is frozen, so the order in which entries are zeroed cannot change which ones qualify. The
+snapped certificate is renormalized to `bᵀz = −1` or `qᵀx = −1`, since snapping and clamping both
+change the separation; if the snapped `bᵀz` or `qᵀx` is not negative (many small shares can add up
+to the whole separation), there is nothing to renormalize and the certificate fails. Otherwise every
+test above is then applied to it, unchanged, including the cone tests of the blocks whose entries it
+zeroed (zeroing one entry of a `SecondOrder` or `Exponential` block can leave `K*`, and the block
+test reports it). So snapping never accepts a vector that would fail the tests: it only chooses
+which vector to test, and the reported certificate is the snapped one. It keeps the tests'
+invariance: scaling row `i` by `eᵢ` leaves `bᵢzᵢ` unchanged, scaling column `j` leaves `qⱼxⱼ`
+unchanged, and scaling `b` or `q` scales both sides of its criterion.
 
 A `Box` block of a primal certificate is not tested by its `v` rows alone. When both sides of a
 row are finite, that row of `(Box l u)*` allows `z_{v,i}` of either sign, and the block's whole
@@ -2212,17 +2217,17 @@ compile     :: Settings -> (forall m. Model m (Objective m, Params m p, Query 'W
             -> (forall s. Compiled s p a -> ST s r) -> Either CompileError r
 resolveWith :: Compiled s p a -> p Double -> ST s (Either ParamError (Result (ModelOutcome a)))
 
-data CompileError = NotDpp Location | CompileSetup SetupError | NoSuchObjective Int
+data CompileError = NotDpp Location | CompileSetup SetupError | NoSuchObjective Int | NoObjectives
 data ParamError   = NotFinite Location | WrongSign Location Sign | WrongLength Int Int
 ```
 
 DCP's verdict rests on the declared signs, so `resolveWith` checks every assignment before it
 applies the map: a value that is not finite, or whose sign differs from its parameter's declared
 sign, is a `ParamError` naming the parameter and the component, and nothing is solved.
-(`WrongLength`, expected and given, and `NoSuchObjective` come only from the Pareto functions of
-§14.11, whose vectors carry no length in their type.) Without the check, `lam *^ norm x <=. 1` with
-`lam` declared `'NonNeg` and assigned `−5` would be a convex constraint canonicalized as one, and
-`−5t ≤ 1, ‖x‖₂ ≤ t` holds for every `x`.
+(`WrongLength`, expected and given, `NoSuchObjective` and `NoObjectives` come only from the Pareto
+functions of §14.11, whose vectors carry no length in their type.) Without the check, `lam *^ norm x
+<=. 1` with `lam` declared `'NonNeg` and assigned `−5` would be a convex constraint canonicalized as
+one, and `−5t ≤ 1, ‖x‖₂ ≤ t` holds for every `x`.
 
 `Params m p` gathers the model's parameters into one `linear` container `p` (a record of shapes, or
 a `V n`), so assignments cross the `forall m` boundary as plain `p Double` values, never as `Param`
@@ -3449,7 +3454,7 @@ solveGlobalM :: GlobalSettings -> (forall m. NModel m (NObjective m, Query 'NoDu
   paretoWeighted :: Settings -> [Vector Double]           -- weight vectors, each nonnegative
                  -> (forall m. Model m ([Objective m], Query 'WithDuals m a))
                  -> Either CompileError [ParetoPoint a]
-  paretoEpsilon  :: Settings -> Int -> [Vector Double]    -- objective minimized; others' bounds
+  paretoEpsilon  :: Settings -> Int -> [Vector Double]    -- index from 0; the k − 1 others' bounds
                  -> (forall m. Model m ([Objective m], Query 'WithDuals m a))
                  -> Either CompileError [ParetoPoint a]
 
@@ -3461,17 +3466,19 @@ solveGlobalM :: GlobalSettings -> (forall m. NModel m (NObjective m, Query 'NoDu
     }
   ```
 
-  The model is compiled once (§12.7), with the weights or bounds as its parameters, and each
-  vector is a `resolveWith`; a `CompileError` (`NotDpp` among them) is returned before any solve.
-  Each `Objective` keeps its sense: a `maximize` term enters a weighted sum negated and an
-  ε-constraint as `fᵢ ≥ εᵢ`, so a weight is always nonnegative and a bound always a floor or a
-  ceiling in the objective's own direction. A weight or bound vector of the wrong length
-  (`WrongLength`), a negative weight, or a weight or bound that is not finite is a `ParamError` in
-  that point's `outcome`. `paretoEpsilon`'s index chooses the objective the model is compiled with,
-  so one out of range is the `CompileError` `NoSuchObjective`, and there are no points. `objectives`
-  is evaluated from the verified point, since `Solution` holds only the scalarized value, and the
-  dominance filter compares those vectors across points, marking rather than dropping, so every
-  input vector has its point.
+  The model is compiled once (§12.7), with the weights or bounds as its parameters, and each vector
+  is a `resolveWith`; a `CompileError` (`NotDpp` among them) is returned before any solve. Each
+  `Objective` keeps its sense: a `maximize` term enters a weighted sum negated and an ε-constraint
+  as `fᵢ ≥ εᵢ`, so a weight is always nonnegative and a bound always a floor or a ceiling in the
+  objective's own direction. For `k` objectives a weight vector has length `k`, and a bound vector
+  length `k − 1`: the bounds of the other objectives in the order of the list, with the chosen one
+  left out. A weight or bound vector of the wrong length (`WrongLength`), a negative weight, or a
+  weight or bound that is not finite is a `ParamError` in that point's `outcome`. `paretoEpsilon`'s
+  index chooses the objective the model is compiled with, so one out of range is the `CompileError`
+  `NoSuchObjective`, and there are no points. An empty list of objectives is `NoObjectives` from
+  both functions, checked before the index. `objectives` is evaluated from the verified point, since
+  `Solution` holds only the scalarized value, and the dominance filter compares those vectors across
+  points, marking rather than dropping, so every input vector has its point.
 - `NLModelOutcome a` has the shape of `NLOutcome`: `ModelOutcome a`, a local outcome, or
   `MixedModelOutcome a`, according to the rule of §14.10 that ran, plus its own
   `Invalid ProblemError` for a model that fails before any rule runs, such as a bad `startAtN`.
