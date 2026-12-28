@@ -704,11 +704,14 @@ is a dependency.
 
 ### 4.2 Ordering and symbolic analysis
 
-Approximate minimum degree [AMD] on the pattern of the KKT matrix, with dense rows removed first
-and ordered last. Then the elimination tree and the column counts of `L` [DavisBook ch. 4], which
-give `nnz(L)` and the flop count *before any numeric work*. The front end uses those two numbers to
-decide whether a direct method fits in the memory budget (§11.3), which makes automatic selection
-cheap and exact where other systems guess from `n` and `nnz(A)`.
+Approximate minimum degree [AMD] on the pattern of the KKT matrix, with dense rows removed first and
+ordered last. Then the elimination tree and the row and column counts of `L` [DavisBook ch. 4]. The
+column counts give `nnz(L)` and the flop count *before any numeric work*, and the largest row count
+gives the shift of the convexity test (§5.1). The two can differ by a factor of `n`: an arrow matrix
+with its dense row ordered last has a row of `n` nonzeros and no column of more than two. The front
+end uses `nnz(L)` and the flop count to decide whether a direct method fits in the memory budget
+(§11.3), which makes automatic selection cheap and exact where other systems guess from `n` and
+`nnz(A)`.
 
 ### 4.3 LDLᵀ for quasidefinite matrices
 
@@ -803,7 +806,11 @@ data Problem (space :: Space) = Problem    -- 'Original or 'Working (§6.5)
 data Structure = Structure
   { leastSquares :: Maybe LeastSquares   -- P = DᵀD and q = −Dᵀy + c, from (D, y) kept unmultiplied
   , lasso        :: Maybe Lasso          -- an ℓ₁ or elastic-net term, by its epigraph columns
+  , squares      :: Maybe [Square]       -- P = Σₖ wₖQₖ, each wₖ ≥ 0 and Qₖ ⪰ 0 (below)
   }
+
+data Square = Gram Double Csc            -- w and D, for w·DᵀD
+            | Weighted Double PsdMatrix  -- w and Q, for w·Q
 
 data Sense = Minimize | Maximize
 
@@ -888,21 +895,56 @@ ADMM's `σI + ρAᵀA` and the matrix-free methods never factor `P` at all. And 
    diagonal entry, so the test is that of the unit-diagonal matrix `H = T⁻¹P_SS T⁻¹`,
    `T = diag(√Pᵢᵢ)`, and does not depend on the scaling of the variables. A uniform
    `δ · maxᵢ Pᵢᵢ` would: beside an entry `10²⁰` it is about `10⁴`, and hides the indefinite block
-   `[[1, 2], [2, 1]]`. With `c` the largest number of nonzeros in a row of `L`,
-   `δ = 2(c + 2) · n_S · u_mach` is above the factorization's backward error on `H`
-   [Higham02, ch. 10]. The test succeeds when `P_SS` is positive semidefinite (singular included)
-   and fails when `λ_min(H) < −2δ`; between the two it may do either, so a pass proves
+   `[[1, 2], [2, 1]]`. With `c` the largest number of nonzeros in a row of `L` (§4.2) and
+   `u_mach = 2⁻⁵³` the unit roundoff, `δ = 2(c + 2) · n_S · u_mach` is twice a bound on the
+   factorization's backward error on `H`, valid while `(c + 2) · n_S · u_mach < 1/6`. The bound
+   adapts Theorems 10.3, 10.5 and 10.7 of [Higham02], which are for a dense `RᵀR`, to the sparse
+   up-looking LDLᵀ of §4.3: row `i` of `L` takes part in at most `c` subtractions, and the
+   reciprocal pivot adds two roundings, so `γ_{c+2}` takes the place of `γ_{n+1}`. The test
+   succeeds when `P_SS` is positive semidefinite (singular included) and fails when
+   `λ_min(H) < −2δ`; between the two it may do either, so a pass proves
    `P_SS ⪰ −2δ·diag(P_SS)`, convexity up to a rounding-sized relative change of `P`'s diagonal.
+
+The theorems exclude underflow and overflow, so test 3 factors a scaled copy: entry `(i, j)` of
+`P_SS` times `2^(−eᵢ−eⱼ)`, applied as one exponent change, with `eᵢ` chosen so that the scaled
+diagonal lies in `[½, 2)`. This is exact except for an entry that underflows, which is then
+negligible beside `δ`. An entry that overflows has `|Hᵢⱼ| > 1`, which no positive semidefinite matrix
+allows, so it is `Nonconvex`. Without the scaling, the singular but convex `10⁻²⁹⁵ · [[1, 1], [1, 1]]`
+is refused, because the reciprocal of its second pivot overflows.
+
+**A `P` that was multiplied out.** `δ` covers the rounding of the factorization, not rounding already
+in `P`. A caller who forms `DᵀD` in `Double` from a `D` with `m` rows puts an error of up to about
+`m · u_mach` into each entry of `H`, and when `D` is rank-deficient that can make `P` indefinite by
+more than `δ` allows: with two proportional columns, refusals begin at about a thousand rows. The
+test then refuses a `P` that is, as stored, slightly nonconvex. `δ` is not raised for this, because `m`
+cannot be read from `P` and a larger shift would hide real negative curvature. The error names the
+remedy, which is to pass `D` itself through `lsq`.
 
 A `structure` with `leastSquares` (above) proves `P = DᵀD` and skips the test. The result is the
 problem's `convex` field, a lazy one, which `mkProblem` fills with `convexity p` and an `update`
 (§11.4) refills only when it changes `P`. No caller can set it, since `Problem`'s constructor is not
-exported. The front end reads it before setup, so a nonconvex `P` is `Stopped NotConvex` (§5.4) and
-no solver runs, and `Nesterov.Verify` reads it before it returns `Solved` (§6.6), whether or not the
-front end did. The two certificates do not need it: `Px = 0` makes a dual ray a descent ray of any
-`P`, and a primal certificate does not involve `P`. The cost is one factorization of `P`, no more
-than one of the KKT matrix, paid once per problem and once per `update` of `P` in a session, not at
-each `resolve`.
+exported. The front end reads it before setup, so a nonconvex `P` is `Refused NonconvexObjective`
+(§5.4), a `SetupError`, and no solver runs, and `Nesterov.Verify` reads it before it returns
+`Solved` (§6.6), whether or not the front end did. The two certificates do not need it: `Px = 0`
+makes a dual ray a descent ray of any `P`, and a primal certificate does not involve `P`. The cost
+is one factorization of `P`, no more than one of the KKT matrix, paid once per problem and once per
+`update` of `P` in a session, not at each `resolve`. In a session, `withSession` returns the same
+`SetupError`, and an `update` whose new `P` is nonconvex returns an `UpdateError` and leaves the
+session as it was (§11.4).
+
+**Sums of squares.** The modelling language multiplies out `P` itself, as `2w·DᵀD` for
+`w *^ quadrance (d !* x ^-^ constant y)`, and adds such terms up (§12.7). The rounding of those
+products could make test 3 refuse a model that DCP has proved convex, and its user has no `D` to pass
+to `lsq`. So a builder that knows `P` as a sum of squares passes the terms, `squares`, in
+`ProblemData` in place of `P`. `mkProblem` checks that every weight is finite and nonnegative, a
+`ProblemError` otherwise, and forms `P` from the terms, so the two cannot disagree. A `PsdMatrix` is
+abstract, and only `psdMatrix :: SymCsc -> Maybe PsdMatrix` in `Nesterov.Convexity` makes one, by the
+three tests above. A `Problem` with `squares` is therefore convex by construction and skips the test,
+as with `leastSquares`, at any memory budget. This does not rest on the canonicalizer: a wrong term
+from it gives the wrong problem, never a nonconvex one that is called convex. Only the front end and
+the verifier read `squares`, both on the original problem, so the transformations of §6.5 drop it.
+The stored `P` is still rounded, so §13.3's safe bounds, which need a proof about the stored matrix,
+keep their own factorization.
 
 **Over the memory budget.** Rule 9 of §11.3 picks an indirect method because a factorization does
 not fit, and test 3 must not then exhaust the memory that the plan saved. So the field, a
@@ -921,9 +963,9 @@ otherwise. The answer depends on the budget and the data, never on what was eval
 do not need convexity, and a point that passes every other test is `Stopped ConvexityUnproved`
 (§5.4) with the point as its `BestIterate`, never `Solved` (D19). The `Report` warns before the
 solve, with the predicted size, and names the two remedies: a larger budget, or the least-squares
-form (`lsq`), whose `structure` proves convexity without a factorization. A mixed-integer search
-cannot prune without `Solved` relaxations, so there `Unproved` is
-`unsolved (Unsupported reason)` (§13.3) before the first node.
+form (`lsq`) or `squares`, whose `structure` proves convexity without a factorization. A
+mixed-integer search cannot prune without `Solved` relaxations, so there `Unproved` is `unsolved
+(Unsupported reason)` (§13.3) before the first node.
 
 Convenience constructors build (P) from the common forms. They are the only place those forms
 exist.
@@ -1057,7 +1099,7 @@ data Outcome
   | PrimalInfeasible  Accuracy PrimalCertificate Measures   -- z with Aᵀz = 0, z ∈ K*, bᵀz < 0
   | DualInfeasible    Accuracy DualCertificate Measures     -- x with Px = 0, −Ax ∈ K, qᵀx < 0
   | Stopped           StopReason BestIterate Measures
-  | Refused           SetupError                            -- a named solver refused; no point exists
+  | Refused           SetupError                            -- refused before any solve; no point exists
 
 data Accuracy   = Full | Reduced
 data StopReason = IterationLimit | TimeLimit | Cancelled | Stalled Indication
@@ -1073,9 +1115,11 @@ data StopReason = IterationLimit | TimeLimit | Cancelled | Stalled Indication
 - `Stalled` carries what the iterates indicate when neither a solution nor a certificate was
   reached: `τ` and `κ` both tending to zero suggests an ill-posed problem (feasible but with no
   attained optimum, or weakly infeasible [PFA17]).
-- `NotConvex` means the convexity test of §5.1 failed. `ConvexityUnproved` means it was not run to
-  the end, because the factorization it needs is over the memory budget: the point passed every
-  other test of §6.6, and its `Measures` say so, but nothing proves that it is optimal.
+- `NotConvex` means the verifier was given a point for a `P` that fails the convexity test of §5.1.
+  The front end tests before setup and gives `Refused` instead, since it has no point.
+  `ConvexityUnproved` means it was not run to the end, because the factorization it needs is over
+  the memory budget: the point passed every other test of §6.6, and its `Measures` say so, but
+  nothing proves that it is optimal.
 - `NodeLimit`, `MinimumWidth` and `UnboundedRelaxation` end a search (§13.5, §14.8). `MinimumWidth`
   means every open node is too narrow to branch on further, and `UnboundedRelaxation` that the
   relaxation is unbounded in a direction that no branching removes. `Unsupported` carries the plan's
@@ -1087,7 +1131,9 @@ data StopReason = IterationLimit | TimeLimit | Cancelled | Stalled Indication
   with `c ≠ 0` (§11.3 rule 3). No workspace or iterate exists then, so `Stopped`, which needs a
   `BestIterate`, cannot say it without inventing a point (D19). `refused :: SetupError -> Outcome`
   in `Nesterov.Verify` gives it, as `unsolved` gives `MixedOutcome`'s `Unsupported`, and it claims
-  nothing. `LocalOutcome` has the same constructor (§14.4).
+  nothing. A nonconvex `P`, found before setup whoever chose the solver, is `Refused` in the same
+  way, with the `SetupError` `NonconvexObjective` (§5.1). `LocalOutcome` has the same constructor
+  (§14.4).
 - Every outcome is returned with a `Report`: the plan (§11.3), each solver run with its iteration
   count and time, the fallbacks taken, the analyzer's warnings (§6.1) and the problem's
   replacements (§5.1). The report is not
@@ -1800,7 +1846,7 @@ minimize  :: SmoothSettings -> Composite -> Vector Double -> Result LocalOutcome
 -- Sessions: factor once, solve many.
 withSession   :: Settings -> Problem -> (forall s. Session s -> ST s a) -> Either SetupError a
 withSessionIO :: Settings -> Problem -> (forall s. Session s -> IO a) -> IO (Either SetupError a)
-update        :: Session s -> Update -> ST s (Either UpdateError ())  -- q, b, offset, bounds, P, A
+update        :: Session s -> Update -> ST s (Either UpdateError ())  -- q, b, offset, bounds, P or weights, A
 updateIO      :: Session s -> Update -> IO (Either UpdateError ())
 maximizing    :: Update -> Update                    -- negates the P, q and offset it carries
 resolve       :: Session s -> ST s (Result Outcome)
@@ -1811,33 +1857,37 @@ resolveIO     :: Session s -> Hooks -> IO (Result Outcome)              -- deadl
 `resolveIO` are the `IO` forms of `update` and `resolve`, and `resolveIO` runs the `IO` driver with
 `Hooks`. `stToIO` cannot lift `update` here, because it needs `s ~ RealWorld` and `s` is rigid in
 the callback. The rank-2 `s` still keeps the handle from escaping. `update` changes values only,
-never the pattern or the number of rows, so the preallocated workspace (§1.4) and the dimension
-tags (§4.1) stay valid.
+never the pattern or the number of rows, so the preallocated workspace (§1.4) and the dimension tags
+(§4.1) stay valid. An `update` that changes `P` runs the convexity test (§5.1) on the new `P` first,
+and a nonconvex one is an `UpdateError` that changes nothing in the session. In a session whose
+problem has `squares` (§5.1), an `Update` may carry new weights `wₖ` instead of `P`: the session
+forms `P` from them and the terms it kept, a negative or non-finite weight is an `UpdateError`, and
+no test runs. An `Update` that carries `P` itself drops `squares`.
 
-**Updating a maximization.** An `Update` carries the stored values, which are negated when
-`sense = Maximize` (§5.1). `maximizing` takes an `Update` written in the sense of the maximization
-and negates `P`, `q` and `offset` where it carries them; `b`, `A` and the bounds are the same in
-either sense and are left alone. So after reading an `OBJSENSE MAX` file, new profits `c` are sent as
-`update session (maximizing u)`, with `u` holding `q = c`. `update` does not negate by itself, so
-that the values read from a `Problem` can be changed and sent back with the same sign. Nothing
-detects a forgotten `maximizing`, because the result is a valid problem; the Haddock of `Update`
-says so.
+**Updating a maximization.** An `Update` carries the stored values, which are negated when `sense =
+Maximize` (§5.1). `maximizing` takes an `Update` written in the sense of the maximization and
+negates `P`, `q` and `offset` where it carries them; `b`, `A` and the bounds are the same in either
+sense and are left alone. So are the weights of `squares`, which are those of the stored `P` and
+never negative. So after reading an `OBJSENSE MAX` file, new profits `c` are sent as `update session
+(maximizing u)`, with `u` holding `q = c`. `update` does not negate by itself, so that the values
+read from a `Problem` can be changed and sent back with the same sign. Nothing detects a forgotten
+`maximizing`, because the result is a valid problem; the Haddock of `Update` says so.
 
 **Presolve in a session.** The reductions of §6.2 are justified by values: a fixed variable, a
-duplicate or dependent row, a tightened bound or a forcing row may stop being one after an
-`update`, and its `Inverse` would then map the working solution to a wrong original one. The
-dualizer's split also depends on values, since a bound that becomes infinite splits into nothing
-(§6.3). So a session runs neither presolve nor the dualizer. Its stack holds only scaling (§6.4),
-and `update` maps the changed values through its forward map with the factors kept fixed (they stay
-powers of two, so this stays exact; the matrix may become less well equilibrated, and the analysis
-says so when it does). `Update` carries no `(D, y)`, so after an `update` that changes `P` or `q`
-the problem's `structure` (§5.1) would describe the old objective. No solver that runs a session
-reads `structure`: those are the interior-point method, ADMM, splitting and the dual simplex
-(PLAN M10.5, M11.6). So `withSession` drops `structure` when it starts, and its plan never
-chooses 10.3 or 10.4. An `update` therefore never fails because of `structure`, and neither does
-`resolveWith` (§12.7), which runs on a session. A test
-updates a problem whose first solve presolve would have reduced, so that the reduction no longer
-holds, and requires `resolve` to pass the verifier.
+duplicate or dependent row, a tightened bound or a forcing row may stop being one after an `update`,
+and its `Inverse` would then map the working solution to a wrong original one. The dualizer's split
+also depends on values, since a bound that becomes infinite splits into nothing (§6.3). So a session
+runs neither presolve nor the dualizer. Its stack holds only scaling (§6.4), and `update` maps the
+changed values through its forward map with the factors kept fixed (they stay powers of two, so this
+stays exact; the matrix may become less well equilibrated, and the analysis says so when it does).
+`Update` carries no `(D, y)`, so after an `update` that changes `P` or `q` the problem's `structure`
+(§5.1) would describe the old objective. No solver that runs a session reads `structure`: those are
+the interior-point method, ADMM, splitting and the dual simplex (PLAN M10.5, M11.6). So
+`withSession` drops `leastSquares` and `lasso` when it starts, keeping only `squares` (a
+`leastSquares` becomes its one `Gram` term), and its plan never chooses 10.3 or 10.4. An `update`
+therefore never fails because of `structure`, and neither does `resolveWith` (§12.7), which runs on
+a session. A test updates a problem whose first solve presolve would have reduced, so that the
+reduction no longer holds, and requires `resolve` to pass the verifier.
 
 `Settings` is a record with a default value and optics labels; its fields are the accuracy preset,
 limits, the memory budget, an optional solver choice, a random seed (D21), and per-solver settings
@@ -1970,7 +2020,7 @@ nonNeg  :: (Shape f) => f Double -> Maybe (Data f 'NonNeg)
 nonPos  :: (Shape f) => f Double -> Maybe (Data f 'NonPos)
 lit     :: forall n. (KnownNat n) => Data Identity 'NonNeg          -- lit @2
 litR    :: forall n d. (KnownNat n, KnownNat d, 1 <= d) => Data Identity 'NonNeg  -- litR @1 @2
-psd     :: (Shape f) => Data (Compose f f) g -> Maybe (PsdData f)   -- by Cholesky, for quadForm
+psd     :: (Shape f) => Data (Compose f f) g -> Maybe (PsdData f)   -- by §5.1's psdMatrix, for quadForm
 ```
 
 The constructors require `Shape f`, as `variable` and `psd` do, not only `Foldable f`. `Foldable`
@@ -2098,6 +2148,9 @@ with `infinityBound = ∞` (§12.4), so `mkProblem` drops no row and the map sta
   field (§5.1): that the objective is a sum of squares, kept as `(D, y)` and never multiplied out
   first, and that a term is an ℓ₁ or elastic-net penalty. A constraint block that is a box is
   written as a `Box` block.
+- A quadratic objective that is not one least-squares term goes into `structure` as `squares`, one
+  term for each quadratic form kept in `P`, so `mkProblem` multiplies it out and a DCP model is never
+  refused for the rounding of `DᵀD` (§5.1).
 
 ### 12.7 Parameters
 
@@ -2132,24 +2185,27 @@ no variable, as in `max x (param p) <=. 1` or `exp (param p) <=. x`: `Canon` giv
 column `u` with the row `u = p`, so `p` enters `b`, and the atom's graph implementation sees only
 variables.
 
-A quadratic form kept in `P` (§12.3, D1) would break this when its argument's coefficients hold
-a parameter. `sumSquares (p *^ x)` passes the rule above, but `P = p²I` is not affine in `p`. So
-when the linear part of a quadratic form's argument `e = Dx − y` holds a parameter, `Canon` adds
-a column block `t` with the equality rows `t = Dx − y` and puts `½‖t‖²` in the objective, with
-`P = I` on `t`, as CVXPY's QP path does. The parameter then enters `A` linearly. A quadratic form
-whose `D` holds no parameter stays in `P` as before. Its own `P` is then fixed, but a parameter
-that scales the whole form from outside, as in `w *^ quadrance (d !* x ^-^ constant y)` or
-`w *^ quadForm sigma x`, which `paretoWeighted` builds (§14.7), puts `w` into `P = 2w·DᵀD`
-linearly, and the map covers `P`'s values as it covers `A`'s. The entries of such a `P` are written
-into the session's pattern even when `w = 0` makes them `0.0`, so the pattern stays fixed across
-`resolveWith` (§11.4). A product of `w` with a parameter in `y` is a product of two parameters, and
-`NotDpp` as above. The objective's constant, `½‖y‖²` here, can be quadratic in the parameters. It is
-not part of the affine map: `resolveWith` evaluates it from the parameter values and passes it to
-the session as `offset` (§5.1, §11.4), since it changes the reported objective and not the solve.
+A quadratic form kept in `P` (§12.3, D1) would break this when its argument's coefficients hold a
+parameter. `sumSquares (p *^ x)` passes the rule above, but `P = p²I` is not affine in `p`. So when
+the linear part of a quadratic form's argument `e = Dx − y` holds a parameter, `Canon` adds a column
+block `t` with the equality rows `t = Dx − y` and puts `½‖t‖²` in the objective, with `P = I` on
+`t`, as CVXPY's QP path does. The parameter then enters `A` linearly. A quadratic form whose `D`
+holds no parameter stays in `P` as before. Its own `P` is then fixed, but a parameter that scales
+the whole form from outside, as in `w *^ quadrance (d !* x ^-^ constant y)` or `w *^ quadForm sigma
+x`, which `paretoWeighted` builds (§14.7), puts `w` into `P = 2w·DᵀD` linearly, and the map gives
+the weights of `squares` (§5.1), from which the session forms `P`. A weight is never negative,
+because DCP accepted the term on the declared signs and `resolveWith` checks them (below), so no
+convexity test runs. The entries of such a `P` are written into the session's pattern even when `w =
+0` makes them `0.0`, so the pattern stays fixed across `resolveWith` (§11.4). A product of `w` with
+a parameter in `y` is a product of two parameters, and `NotDpp` as above. The objective's constant,
+`½‖y‖²` here, can be quadratic in the parameters. It is not part of the affine map: `resolveWith`
+evaluates it from the parameter values and passes it to the session as `offset` (§5.1, §11.4), since
+it changes the reported objective and not the solve.
 
 A model that passes is affine in its parameters in this sense, and `compile` canonicalizes it once
-into a session (§11.4) plus an affine map from parameter values to `q`, `b` and the values of `P`
-and `A`; `resolveWith` applies the map and re-solves, reusing the factorization or its pattern:
+into a session (§11.4) plus an affine map from parameter values to `q`, `b`, the weights of `P`'s
+terms and the values of `A`; `resolveWith` applies the map and re-solves, reusing the factorization
+or its pattern:
 
 ```haskell
 compile     :: Settings -> (forall m. Model m (Objective m, Params m p, Query 'WithDuals m a))
@@ -2221,8 +2277,9 @@ On top of integer variables, the problem may have:
   `∨ₖ (Aₖ x + sₖ = bₖ, sₖ ∈ Kₖ)`. An indicator constraint (`z = 1 ⇒ block`, with `z` binary) is
   the disjunction of the block and `z = 0`.
 
-The continuous relaxation must be convex. A nonconvex `P` is reported as `NotConvex`, as in §5.1.
-Nonconvex MIQP, and integer problems with oracle constraints (§5.2), remain outside the scope.
+The continuous relaxation must be convex. A nonconvex `P` is found before the first node, by the
+test of §5.1, and is `unsolved (Unsupported reason)` (§13.3), with a reason that says so. Nonconvex
+MIQP, and integer problems with oracle constraints (§5.2), remain outside the scope.
 
 ### 13.2 The problem
 
@@ -3828,7 +3885,7 @@ measures quality over many seeds against the references (§14.12).
 | D27 | The untyped term, its value-level DCP check, canonicalization and parameter maps live in `nesterov`; `nesterov-model` is the typed facade over them (2026-12-10) | §2.1, §12.6–§12.8 |
 | D28 | A sparse symmetric indefinite LDLᵀ with `1×1` and `2×2` pivoting, delayed pivots and exact inertia, before M18; it replaced D-deferred-12 on 2026-12-10, because the factorization without pivoting cannot factor the NLP KKT matrix or the verifier's | §4.3, §14.4, §14.6 |
 | D29 | DPP is checked at `compile` over the untyped term, not by the types: parameters are typed only by their declared sign and restricted to linear-coefficient and constant positions, and `resolveWith` checks each assignment's sign and finiteness (2026-12-11) | §12.7 |
-| D30 | Convexity of `P` is tested on `P` alone (diagonal signs, zero rows, a shifted all-positive LDLᵀ on its support), by the front end before setup and by the verifier before `Solved`; never inferred from the KKT factorization, whose constraint term masks negative curvature. When that LDLᵀ is over the memory budget the solve still runs, and its point is `Stopped ConvexityUnproved`, never `Solved` | §5.1, §6.6 |
+| D30 | Convexity of `P` is tested on `P` alone (diagonal signs, zero rows, a shifted all-positive LDLᵀ on its support), by the front end before setup and by the verifier before `Solved`; never inferred from the KKT factorization, whose constraint term masks negative curvature. A `P` that `mkProblem` formed itself from nonnegatively weighted squares is convex by construction and skips the test. When that LDLᵀ is over the memory budget the solve still runs, and its point is `Stopped ConvexityUnproved`, never `Solved` | §5.1, §6.6 |
 
 ### 20.2 Deferred
 

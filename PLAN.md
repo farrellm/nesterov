@@ -172,9 +172,10 @@ Exit: §16.1 passes; the numeric LDLᵀ is within 2× of QDLDL on the benchmark 
 
 ### M1.4 Symbolic analysis
 
-- The elimination tree, its postorder, and column counts of `L` [DavisBook ch. 4]; `nnz(L)` and the
-  flop estimate.
-- Properties: counts equal those of a dense symbolic factorization.
+- The elimination tree, its postorder, and row and column counts of `L` [DavisBook ch. 4]; `nnz(L)`,
+  the flop estimate, and the largest row count, which M2.4's shift needs.
+- Properties: row and column counts equal those of a dense symbolic factorization, including on an
+  arrow matrix with its dense row last, where the largest are `n` and 2.
 
 ### M1.5 Ordering
 
@@ -331,22 +332,32 @@ rejects perturbed ones (§18).
   shifted all-`+` inertia-mode LDLᵀ of `P_SS + δ·diag(P_SS)` through M1.6, skipped when `structure`
   holds `leastSquares`; its result kept in the `Problem`'s lazy `convex` field, so it runs at most
   once per problem. `verify` returns `Solved` only when it passes, and `Stopped NotConvex` with the
-  point otherwise; the certificates do not call it. Tests: `minimize −½x² + x`, `x ≥ 0` at
-  `(0, 0, 1)` is `Stopped NotConvex`, though every test of §6.6 holds exactly; `P = [−10⁻⁹]` is
-  rejected; an LP (`P = 0`), `P = diag(1, 0)` and a rank-one `DᵀD` built without `structure` pass;
+  point otherwise; the certificates do not call it. Tests: `minimize −½x² + x`, `x ≥ 0` at `(0, 0,
+  1)` is `Stopped NotConvex`, though every test of §6.6 holds exactly; `P = [−10⁻⁹]` is rejected; an
+  LP (`P = 0`), `P = diag(1, 0)` and a rank-one `DᵀD` of a few rows built without `structure` pass;
   `P` with the diagonal block `10²⁰` beside the block `[[1, 2], [2, 1]]` is rejected, and the
   verdict is unchanged by scaling the variables by powers of two; a zero diagonal entry with a
   nonzero in its row is rejected.
+- The shift `δ` of §5.1 from M1.4's largest row count, on the copy scaled by powers of two. Tests:
+  random integer Gram matrices, singular and with badly scaled columns, all pass, with the backward
+  error on `H`, recomputed in rationals, below `½δ`; `[[1, 1 + t], [1 + t, 1]]` fails for `t > 2δ`;
+  `x · [[1, 1], [1, 1]]` passes for `x` from the smallest subnormal to the largest `Double`; an entry
+  that overflows when scaled is `Nonconvex`; a rank-one `DᵀD` of many rows, multiplied out in
+  `Double` and found indefinite, gives the error that names `lsq`, and passes through `lsq`.
+- `squares` (§5.1): `Square`, `psdMatrix` and the abstract `PsdMatrix`, `mkProblem` forming `P` from
+  the terms, and the convexity test skipped. Tests: the same rank-one `DᵀD` of many rows passes as a
+  `Gram` term, at any memory budget; a negative or `NaN` weight is a `ProblemError`; `psdMatrix` is
+  `Nothing` on an indefinite matrix; a should-not-compile fixture that builds a `PsdMatrix` directly.
 - `convexityWithin` (§5.1): the predicted size of the factor from the symbolic analysis of M1.4, and
   `Unproved` when it is over the budget, which `verify` takes as an argument. Tests: with a budget
   below the factor of a 3D-grid Laplacian `P`, an optimal point is `Stopped ConvexityUnproved` with
   passing `Measures`, and no numeric factorization runs; the same point is `Solved` with a larger
-  budget, in either order of evaluation; a negative diagonal entry is still `NotConvex`;
+  budget, in either order of evaluation; a negative diagonal entry is still `Nonconvex`;
   certificates are unaffected; `structure` with `leastSquares` is `Solved` at any budget.
 - `verify` takes a `Claim 'Original` and is the only function that returns an `Outcome` with a
   point or certificate; it builds the outcome from exactly the values it measured, not from solver
   state (§6.6, §3.7, §15.2). `refused :: SetupError -> Outcome` gives the point-free `Refused` for
-  a named solver whose `setup` refuses (§5.4).
+  a named solver whose `setup` refuses, and for `NonconvexObjective` (§5.1, §5.4).
 - Objective values reported with `offset` and in `sense` (§5.1); the gap's scale measured without
   `offset`, with a test that an `offset` of `10¹⁵` leaves every verdict unchanged.
 - Tests: hand-computed cases; exact rational recomputation on small problems (§16.2); the two
@@ -444,9 +455,9 @@ returns a verified certificate (§18).
 ### M3.4 Termination, certificates and `solve`
 
 - The in-solver tests of §7.4.
-- The first `solve`: the convexity test of §5.1 (M2.4) before setup, `Stopped NotConvex` without a
-  solve when it fails, and a warning in the `Report` when it is `Unproved`; scale, run, unscale,
-  verify, and resume with tightened tolerances when only unscaling failed (§6.6).
+- The first `solve`: the convexity test of §5.1 (M2.4) before setup, `Refused NonconvexObjective`
+  without a solve when it fails, and a warning in the `Report` when it is `Unproved`; scale, run,
+  unscale, verify, and resume with tightened tolerances when only unscaling failed (§6.6).
 - Tests: infeasible and unbounded problems return verified certificates, including M2.4's LP and
   QP snapping cases solved from scratch, whose certificates keep positive inactive multipliers;
   its `Box` case follows in M3.6, and its cone cases in M5.1 and M5.7.
@@ -988,18 +999,18 @@ Exit: §16.5 passes; the continuous [CVXPYBench] problems match CVXPY's objectiv
   M10.5: `Nesterov.DCP` reaches solvers only through the front end's sessions, §2.6 rule 3);
   should-not-compile fixtures for a `Param` or `Compiled` escaping its region, and for a `Param`
   given to `^/`, `psd` or `lerp`.
-- `parameter` with `KnownSign`; the DPP check in `compile` (§12.7, D29): `NotDpp` for
-  `p₁ *^ (p₂ *^ x)`, `p₁ *^ param p₂` and `minimize (negated (exp (param p)))`, the value-level
-  DCP check rerun with parameters that entered through `param` read as `'Affine` and coefficient
-  parameters as constants of their declared sign, and no error for `p *^ x`, `p *^ norm x` with `p`
-  `'NonNeg`,
+- `parameter` with `KnownSign`; the DPP check in `compile` (§12.7, D29): `NotDpp` for `p₁ *^ (p₂ *^
+  x)`, `p₁ *^ param p₂` and `minimize (negated (exp (param p)))`, the value-level DCP check rerun
+  with parameters that entered through `param` read as `'Affine` and coefficient parameters as
+  constants of their declared sign, and no error for `p *^ x`, `p *^ norm x` with `p` `'NonNeg`,
   `sumSquares (d !* x - param y)`, `max x (param p) <=. 1` and `exp (param p) <=. x`, whose
   parameter-only arguments get an auxiliary column `u = p`; `w *^ quadrance (d !* x ^-^ constant y)`
-  re-solved for several `w`, including `w = 0`, with `P`'s pattern unchanged; a quadratic form whose
-  `D` holds a parameter canonicalized through `t = Dx − y` with `P = I` on `t` (§12.7), so
-  `sumSquares (p *^ x)` re-solves correctly for several `p`; the objective's constant recomputed by
-  `resolveWith`; `resolveWith`'s `ParamError` for a `NaN`, an infinity and a negative value given to
-  a `'NonNeg` parameter, with nothing solved.
+  re-solved for several `w`, including `w = 0`, with `P`'s pattern unchanged and no convexity test,
+  also when `d` has thousands of rows and proportional columns; a quadratic form whose `D` holds a
+  parameter canonicalized through `t = Dx − y` with `P = I` on `t` (§12.7), so `sumSquares (p *^ x)`
+  re-solves correctly for several `p`; the objective's constant recomputed by `resolveWith`;
+  `resolveWith`'s `ParamError` for a `NaN`, an infinity and a negative value given to a `'NonNeg`
+  parameter, with nothing solved.
 - The affine parameter map as `Nesterov.Expr.Param` over the untyped term, parameters as numbered
   leaves (D27), so that M19.2 can use it without the typed layer. `compile` is deterministic
   (§12.7), with a test that compiling one model twice gives bit-identical maps.
@@ -1043,11 +1054,17 @@ set (§18).
 
 - `withSession`, `withSessionIO`, `update`, `updateIO`, `resolve`, `resolveIO` across the
   interior-point, ADMM and splitting solvers (§11.4); `update` keeps dimensions and patterns.
-- No presolve and no dualizer in a session, and `structure` dropped when it starts, so its plan
-  never chooses 10.3 or 10.4; `update` mapped through the scaling with its factors fixed (§11.4);
-  the test of §11.4 that an update invalidating a reduction presolve would have made still
-  verifies. `update` refills the problem's `convex` field (§5.1) only when it changes `P`, with a
-  test that a `resolve` after an update of `q` alone runs no convexity factorization.
+- No presolve and no dualizer in a session, and `structure` but for `squares` dropped when it
+  starts, so its plan never chooses 10.3 or 10.4; `update` mapped through the scaling with its
+  factors fixed (§11.4); the test of §11.4 that an update invalidating a reduction presolve would
+  have made still verifies. `update` refills the problem's `convex` field (§5.1) only when it
+  changes `P`, with a test that a `resolve` after an update of `q` alone runs no convexity
+  factorization.
+- A nonconvex `P` is a `SetupError` from `withSession` and an `UpdateError` from `update` (§5.1), with
+  a test that `resolve` after the failed `update` gives the outcome from before it.
+- `squares` kept in a session, and an `Update` of its weights (§11.4), with tests that it runs no
+  convexity factorization, gives the outcome of a new problem with those weights, and is an
+  `UpdateError` for a negative weight.
 - `maximizing :: Update -> Update` (§11.4), which negates `P`, `q` and `offset` and nothing else.
   Tests: a session on an `OBJSENSE MAX` file, updated through `maximizing` with new `q` and `offset`,
   gives the outcome and objective value of the file rewritten with those coefficients; `maximizing`
@@ -1267,7 +1284,8 @@ worse than half of HiGHS's (§18).
   bound within `10⁻⁶` of `−1.5`, which fails if the `½ε` term is not restricted to `S` (it would
   add about `ε·10²⁰/2`); the same problem with `x₂` free gives a finite `WithinTolerance` bound
   through the free-variable fallback; the
-  brute-force property of §13.9 on random convex MIQPs, with the bound never above the optimum.
+  brute-force property of §13.9 on random convex MIQPs, with the bound never above the optimum; a
+  nonconvex `P` is `unsolved` with a reason that says so, before the first node (§13.1).
 - The convex MIQP instances of QPLIB in `bench/PINS`, read by M3.7's `.qplib` converter, extended
   here to integer and binary variables into a `MixedProblem` (DESIGN §17.2).
 
