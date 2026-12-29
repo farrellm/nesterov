@@ -314,8 +314,10 @@ except for the nonconvex `VALUES`, which is `Stopped NotConvex`, and rejects per
   Outcome` gives the point-free `Refused`. Objective values are reported with `offset` and in
   `sense` (§5.1).
 - `Nesterov.Convexity` (§5.1, D30): the three tests, the shift `δ` from M1.4's largest row count,
-  added or, above its limit, subtracted; `convexityWithin` with the memory budget; the problem's
-  lazy `convex` field; `squares`, `psdMatrix` and the abstract `PsdMatrix`.
+  added or, above its limit, subtracted, then added if that fails; `convexityWithin` with the memory
+  budget; the problem's lazy `convex` field; `squares`, `psdMatrix` and the abstract `PsdMatrix`.
+  Test 3 is an internal function of `δ` and the limit, so that tests can reach the subtracted shift
+  on a small `P`. The Haddock derives the error bound for the sparse LDLᵀ, `γ_{c+2}` included.
 - Tests of the verifier:
   - hand-computed cases, exact rational recomputation on small problems (§16.2), and the LP and QP
     certificates of Primal's `certificates.md` (§3.7);
@@ -329,14 +331,15 @@ except for the nonconvex `VALUES`, which is `Stopped NotConvex`, and rejects per
   `SecondOrder` with M5.1, `Psd` with M5.4, `Exponential` with M5.7.
 - Tests of convexity:
   - agreement with an exact rational LDLᵀ on random small `P`, convex, singular and indefinite,
-    wherever §5.1 fixes the verdict, with the added and with the subtracted shift;
+    wherever §5.1 fixes the verdict, with the added shift and, through the internal function with a
+    larger `δ` and a lower limit, with the subtracted one;
   - verdicts unchanged by power-of-two scaling of the variables, and correct for entries near the
     ends of the `Double` range; an off-diagonal entry too large for its diagonal is `Nonconvex`
     without a factorization, also when it overflows in the scaling;
   - `minimize −½x² + x`, `x ≥ 0` at `(0, 0, 1)` is `Stopped NotConvex`, though every other test
     holds;
   - above the limit on `δ`, a grid Laplacian is `Convex` and a nearly singular indefinite `P` is
-    `Unproved`, never `Convex`;
+    `Unproved`, never `Convex`, and one with `λ_min(H) < −2δ` is `Nonconvex`;
   - over the memory budget, no numeric factorization runs, a point that passes the other tests is
     `Stopped ConvexityUnproved`, and certificates are unaffected;
   - `leastSquares` and `squares` skip the test at any budget, a negative weight is a `ProblemError`,

@@ -906,14 +906,17 @@ before the factorization, which therefore sees only entries below `2`.
 
 **A large shift.** `δ` grows with `c · n_S`, and a pass proves little once it is large. When `δ >
 10⁻⁸`, test 3 therefore subtracts the shift instead: an LDLᵀ of `P_SS − δ·diag(P_SS)` with every
-pivot positive proves `P_SS` positive definite, by the same error bound and with no allowance. If a
-pivot is not positive, or `δ` is outside the range where the bound is valid, `P` is `Unproved`. An
-ordinary strictly convex `P` passes: a 250 × 250 grid Laplacian is already above the limit. A large
-singular `P` does not, and needs `lsq` or `squares` (below). The limit is a constant, not a setting,
-so a verdict never changes with the tolerances.
+pivot positive proves `P_SS` positive definite, by the same error bound and with no allowance. It
+accepts every `P_SS` with `λ_min(H) > 2δ` and rejects every one with `λ_min(H) ≤ 0`; between the two
+it may do either. If a pivot is not positive, a second LDLᵀ, with the shift added, separates the
+rest: if it fails too, `P` is `Nonconvex`, as it is whenever `λ_min(H) < −2δ`, and if it succeeds,
+`P` is `Unproved`. When `δ` is outside the range where the bound is valid, neither runs and `P` is
+`Unproved`. An ordinary strictly convex `P` passes the first: a 250 × 250 grid Laplacian is already
+above the limit. A large singular `P` does not, and needs `lsq` or `squares` (below). The limit is a
+constant, not a setting, so a verdict never changes with the tolerances.
 
 **Where it runs.** The result is the problem's lazy `convex` field, filled by `mkProblem` and
-refilled by an `update` (§11.4) only when `P` changes, so the factorization is paid for once per
+refilled by an `update` (§11.4) only when `P` changes, so the test is paid for once per
 `P`. No caller can set it. The front end reads it before setup, and a nonconvex `P` is `Refused
 NonconvexObjective` (§5.4) with no solver run; `withSession` returns the same `SetupError`, and an
 `update` to a nonconvex `P` returns an `UpdateError` and leaves the session as it was.
@@ -3691,7 +3694,7 @@ measures quality over many seeds against the references (§14.12).
 | D27 | The untyped term, its value-level DCP check, canonicalization and parameter maps live in `nesterov`; `nesterov-model` is the typed facade over them (2026-12-10) | §2.1, §12.6–§12.8 |
 | D28 | A sparse symmetric indefinite LDLᵀ with `1×1` and `2×2` pivoting, delayed pivots and exact inertia, before M18; it replaced D-deferred-12 on 2026-12-10, because the factorization without pivoting cannot factor the NLP KKT matrix or the verifier's | §4.3, §14.4, §14.6 |
 | D29 | DPP is checked at `compile` over the untyped term, not by the types: parameters are typed only by their declared sign and restricted to linear-coefficient and constant positions, and `resolveWith` checks each assignment's sign and finiteness (2026-12-11) | §12.7 |
-| D30 | Convexity of `P` is tested on `P` alone (diagonal signs, zero rows, a shifted all-positive LDLᵀ on its support), by the front end before setup and by the verifier before `Solved`; never inferred from the KKT factorization, whose constraint term masks negative curvature. A `P` that `mkProblem` formed itself from nonnegatively weighted squares is convex by construction and skips the test. Above a shift of `10⁻⁸` the shift is subtracted, so that only a strictly convex `P` passes. When that fails, or the LDLᵀ is over the memory budget, the solve still runs, and its point is `Stopped ConvexityUnproved`, never `Solved` | §5.1, §6.6 |
+| D30 | Convexity of `P` is tested on `P` alone (diagonal signs, zero rows, a shifted all-positive LDLᵀ on its support), by the front end before setup and by the verifier before `Solved`; never inferred from the KKT factorization, whose constraint term masks negative curvature. A `P` that `mkProblem` formed itself from nonnegatively weighted squares is convex by construction and skips the test. Above a shift of `10⁻⁸` the shift is subtracted, so that only a strictly convex `P` passes; when that fails, a second LDLᵀ with the shift added tells a nonconvex `P` from an unproved one. When `P` is unproved, or the LDLᵀ is over the memory budget, the solve still runs, and its point is `Stopped ConvexityUnproved`, never `Solved` | §5.1, §6.6 |
 
 ### 20.2 Deferred
 
