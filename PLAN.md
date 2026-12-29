@@ -335,11 +335,12 @@ except for the nonconvex `VALUES`, which is `Stopped NotConvex`, and rejects per
     larger `δ` and a lower limit, with the subtracted one;
   - verdicts unchanged by power-of-two scaling of the variables, and correct for entries near the
     ends of the `Double` range; an off-diagonal entry too large for its diagonal is `Nonconvex`
-    without a factorization, also when it overflows in the scaling;
+    without a factorization, also when it overflows in the scaling; a singular `P` with every
+    diagonal entry exactly `2` and an off-diagonal `−2` (`TAME` in Maros–Mészáros) is `Convex`;
   - `minimize −½x² + x`, `x ≥ 0` at `(0, 0, 1)` is `Stopped NotConvex`, though every other test
     holds;
-  - above the limit on `δ`, a grid Laplacian is `Convex` and a nearly singular indefinite `P` is
-    `Unproved`, never `Convex`, and one with `λ_min(H) < −2δ` is `Nonconvex`;
+  - above the limit on `δ`, a grid Laplacian is `Convex`, a singular `P` is `Unproved`, a nearly
+    singular indefinite one is never `Convex`, and one with `λ_min(H) < −2δ` is `Nonconvex`;
   - over the memory budget, no numeric factorization runs, a point that passes the other tests is
     `Stopped ConvexityUnproved`, and certificates are unaffected;
   - `leastSquares` and `squares` skip the test at any budget, a negative weight is a `ProblemError`,
