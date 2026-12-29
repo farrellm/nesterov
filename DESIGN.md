@@ -898,10 +898,11 @@ nonzeros in a row of `L` (§4.2) and `u_mach = 2⁻⁵³`: twice a bound on the 
 error, adapted from Theorems 10.3, 10.5 and 10.7 of [Higham02] and valid while `(c + 2) · n_S ·
 u_mach < 1/6`. With `H` the matrix `P_SS` scaled to a unit diagonal, test 3 accepts every positive
 semidefinite `P_SS`, singular included, and rejects every one with `λ_min(H) < −2δ`; between the two
-it may do either. It factors a copy scaled by powers of two to a diagonal near one, so the verdict
-does not depend on the magnitude of `P`. An off-diagonal entry that underflows in the scaling is
-negligible beside `δ`. One that overflows is larger than any positive semidefinite matrix allows, so
-`P` is `Nonconvex`, decided before the factorization, which therefore sees only finite entries.
+it may do either. It factors a copy scaled by powers of two to a diagonal in `[½, 2)`, so the
+verdict does not depend on the magnitude of `P`. An off-diagonal entry that underflows in the
+scaling is negligible beside `δ`. One of magnitude `2` or more, overflow included, is larger than
+any positive semidefinite matrix with that diagonal allows, so `P` is `Nonconvex`. That is decided
+before the factorization, which therefore sees only entries below `2`.
 
 **A large shift.** `δ` grows with `c · n_S`, and a pass proves little once it is large. When `δ >
 10⁻⁸`, test 3 therefore subtracts the shift instead: an LDLᵀ of `P_SS − δ·diag(P_SS)` with every
@@ -944,9 +945,9 @@ data WhyUnproved
   | ShiftTooLarge Double      -- δ, when it is too large for test 3 to prove P convex
 ```
 
-Tests 1 and 2 need no factor and always run. Test 3 runs only when the predicted size is within the
-budget of the `Settings` (§11.4). The answer depends on the budget and the data, never on what was
-evaluated before.
+Tests 1 and 2, and test 3's check of the scaled entries, need no factor and always run. The
+factorization runs only when the predicted size is within the budget of the `Settings` (§11.4). The
+answer depends on the budget and the data, never on what was evaluated before.
 
 `Unproved` does not stop the solve. Certificates are returned as usual, and a point that passes
 every other test is `Stopped ConvexityUnproved` (§5.4) with the point as its `BestIterate`, never
@@ -2249,9 +2250,9 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
     proves to be in `K_b*`:
     - `Box` and `SecondOrder`: the projection with its cone-defining entry rounded up until the
       membership test succeeds.
-    - `Psd`: the projection `ỹ` shifted to `ỹ + (δ + η)I`, proved by a Cholesky
-      factorization of the block `ỹ + δI`, as for `P`, with `δ` also above the most negative
-      eigenvalue that rounding left in `ỹ`. If that fails, the bound is `WithinTolerance`.
+    - `Psd`: the projection `ỹ` shifted to `ỹ + (δ + η)I`, proved by a Cholesky factorization of the
+      block `ỹ + δI`, as for `P`, with `δ` also above the magnitude of any negative eigenvalue that
+      rounding left in `ỹ`. If that fails, the bound is `WithinTolerance`.
     - `Exponential`, `Power` and `GenPower`: the projection moved inward until membership is proved,
       which needs the outward-rounded `exp`, `log` and `pow` of M17.2. Until then, a bound or
       closure that involves such a block with `z̃_b ≠ 0` is `WithinTolerance`.
@@ -2719,8 +2720,8 @@ constructor is not produced for nonlinear problems, because a ray and a point pr
   x̄⟩`.
 
   The gap's terms can be far larger than the gap itself, so a tolerance relative to them can accept
-  a point that is far from optimal. How the gap is measured therefore depends on `g`. In either case
-  a product with a factor exactly zero is zero even beside an infinite bound, never `0 · ∞`:
+  a point that is far from optimal. A product with a factor exactly zero counts as zero even beside
+  an infinite bound, never as `0 · ∞`. How the gap is measured depends on `g`:
 
   - **Boxes, simplices and balls.** The gap is written as a sum of nonnegative products, each a
     distance from `ȳ = x̄ − c` to a face times a multiplier, with `c` the set's centre or offset.
@@ -3474,7 +3475,7 @@ nonconvex continuous and mixed-integer sets of §14.12.
 | Set | Class | Use |
 | :--- | :--- | :--- |
 | [OSQPBench]: seven generated classes (random QP, equality QP, portfolio, lasso, Huber, SVM, control), about 1400 problems over a wide range of sizes | QP | ADMM and IPM at `Low` and `Medium`; generators ported, same seeds where reproducible |
-| [OSQPBench]: the Maros–Mészáros set [MM] | QP | The hard set, at `High`; the first exit condition (§18) |
+| [OSQPBench]: the Maros–Mészáros set [MM] | QP | The hard set, at `High`, without the nonconvex `VALUES`; the first exit condition (§18) |
 | [OSQPBench]: lasso and Huber problems from SuiteSparse matrices | QP | Large and sparse |
 | [OSQPBench]: parametric problems | QP | Sessions and warm starts (§11.4) |
 | [CVXPYBench]: twelve seeded models over LP, QP, SOCP, SDP and MIP | mixed | The modelling language end to end; the MIP problems at M14 (§13.9) |

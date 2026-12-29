@@ -331,7 +331,8 @@ except for the nonconvex `VALUES`, which is `Stopped NotConvex`, and rejects per
   - agreement with an exact rational LDLᵀ on random small `P`, convex, singular and indefinite,
     wherever §5.1 fixes the verdict, with the added and with the subtracted shift;
   - verdicts unchanged by power-of-two scaling of the variables, and correct for entries near the
-    ends of the `Double` range; an off-diagonal entry that overflows when scaled is `Nonconvex`;
+    ends of the `Double` range; an off-diagonal entry too large for its diagonal is `Nonconvex`
+    without a factorization, also when it overflows in the scaling;
   - `minimize −½x² + x`, `x ≥ 0` at `(0, 0, 1)` is `Stopped NotConvex`, though every other test
     holds;
   - above the limit on `δ`, a grid Laplacian is `Convex` and a nearly singular indefinite `P` is
@@ -446,8 +447,8 @@ returns a verified certificate (§18).
 
 ### M3.7 Corpus and first campaign
 
-- Netlib and Maros–Mészáros known-answer tests in the nightly job; a first set of corpus cases with
-  iteration goldens in CI.
+- Netlib and Maros–Mészáros known-answer tests in the nightly job, with `Refused` as the known
+  answer for `VALUES`; a first set of corpus cases with iteration goldens in CI.
 - The `.qplib` converter in `nesterov-bench` (DESIGN §17.2): QPLIB's text format to a `Problem`
   for instances with linear constraints, its objective constant `b₀` and `maximize` read into
   `offset` and `sense` (§5.1), with a test against a hand-written instance and against the
@@ -736,7 +737,7 @@ and `10⁴`, as pinned in M7.1, solved to gradient tolerance (§18).
   `LocalOutcome`, for `g = 0` and a box `g`; M7.11 extends it to the other `Simple` terms. Tests: a
   maximum on a bound is rejected at `High` even when the gradient or the bounds are large, and a
   point within rounding of a minimizer on a bound is accepted; on a box with infinite sides no
-  product is a `NaN` or infinite.
+  product is a `NaN` or infinite, and a gradient that points toward an infinite side is rejected.
 - `OutOfDomain` treated as a failed trial by every line search, and a NaN from a user's oracle read
   as `OutOfDomain` (§5.2), each with a test.
 
@@ -771,8 +772,9 @@ and `10⁴`, as pinned in M7.1, solved to gradient tolerance (§18).
 - Internal to `Nesterov.Solver.Smooth`, with no public entry point until M16.2 (§9.2); no import of
   M8.1's solver (§2.6 rule 3).
 - Tests, on the internal module: a quadratic is solved in one Newton step; a feasible start is kept;
-  an inconsistent `Ax = b`, also rank-deficient, ends at the least-squares point without entering
-  the Newton phase; the inertia is right for `m < n`, `m > n` and rank-deficient `A`; a nonconvex
+  an inconsistent `Ax = b`, also rank-deficient or with `f` undefined at the least-squares point, is
+  `LocallyInfeasible` there without entering the Newton phase; a consistent one with `f` undefined
+  there is `Stopped`; the inertia is right for `m < n`, `m > n` and rank-deficient `A`; a nonconvex
   `f` gives the inertia failure.
 
 ### M7.10 L-BFGS-B
