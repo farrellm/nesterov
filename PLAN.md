@@ -262,8 +262,8 @@ Exit: §16.1 passes; the numeric LDLᵀ is within 2× of QDLDL on the benchmark 
 
 ## M2 — problems
 
-Exit: every Maros–Mészáros and Netlib problem loads; the verifier accepts reference solutions and
-rejects perturbed ones (§18).
+Exit: every Maros–Mészáros and Netlib problem loads; the verifier accepts reference solutions,
+except for the nonconvex `VALUES`, which is `Stopped NotConvex`, and rejects perturbed ones (§18).
 
 ### M2.1 Cones, first set
 
@@ -331,7 +331,7 @@ rejects perturbed ones (§18).
   - agreement with an exact rational LDLᵀ on random small `P`, convex, singular and indefinite,
     wherever §5.1 fixes the verdict, with the added and with the subtracted shift;
   - verdicts unchanged by power-of-two scaling of the variables, and correct for entries near the
-    ends of the `Double` range;
+    ends of the `Double` range; an off-diagonal entry that overflows when scaled is `Nonconvex`;
   - `minimize −½x² + x`, `x ≥ 0` at `(0, 0, 1)` is `Stopped NotConvex`, though every other test
     holds;
   - above the limit on `δ`, a grid Laplacian is `Convex` and a nearly singular indefinite `P` is
@@ -470,8 +470,8 @@ returns a verified certificate (§18).
 
 ## M4 — robustness
 
-Exit: §16.2 passes; no problem solved at M3 is lost; the failure rate on Maros–Mészáros is no worse
-than Clarabel's (§18).
+Exit: §16.2 passes; no problem solved at M3 is lost; the failure rate on the 137 convex
+Maros–Mészáros problems is no worse than Clarabel's (§18).
 
 ### M4.1 Presolve framework
 
@@ -735,7 +735,8 @@ and `10⁴`, as pinned in M7.1, solved to gradient tolerance (§18).
 - In `Nesterov.Verify`, the first-order test for `f + g` (§14.4), from which `minimize` builds its
   `LocalOutcome`, for `g = 0` and a box `g`; M7.11 extends it to the other `Simple` terms. Tests: a
   maximum on a bound is rejected at `High` even when the gradient or the bounds are large, and a
-  point within rounding of a minimizer on a bound is accepted.
+  point within rounding of a minimizer on a bound is accepted; on a box with infinite sides no
+  product is a `NaN` or infinite.
 - `OutOfDomain` treated as a failed trial by every line search, and a NaN from a user's oracle read
   as `OutOfDomain` (§5.2), each with a test.
 

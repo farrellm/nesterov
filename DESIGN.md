@@ -898,8 +898,10 @@ nonzeros in a row of `L` (§4.2) and `u_mach = 2⁻⁵³`: twice a bound on the 
 error, adapted from Theorems 10.3, 10.5 and 10.7 of [Higham02] and valid while `(c + 2) · n_S ·
 u_mach < 1/6`. With `H` the matrix `P_SS` scaled to a unit diagonal, test 3 accepts every positive
 semidefinite `P_SS`, singular included, and rejects every one with `λ_min(H) < −2δ`; between the two
-it may do either. It factors a copy scaled by powers of two to a diagonal near one, so that extreme
-entries neither overflow nor underflow.
+it may do either. It factors a copy scaled by powers of two to a diagonal near one, so the verdict
+does not depend on the magnitude of `P`. An off-diagonal entry that underflows in the scaling is
+negligible beside `δ`. One that overflows is larger than any positive semidefinite matrix allows, so
+`P` is `Nonconvex`, decided before the factorization, which therefore sees only finite entries.
 
 **A large shift.** `δ` grows with `c · n_S`, and a pass proves little once it is large. When `δ >
 10⁻⁸`, test 3 therefore subtracts the shift instead: an LDLᵀ of `P_SS − δ·diag(P_SS)` with every
@@ -1573,8 +1575,9 @@ The method has two phases:
    with iterative refinement toward `δ = 0`. This form has the KKT matrix's block order and inertia
    `(n, m, 0)` for every `A`, and its refinement converges even when `A` is rank-deficient and `Ax =
    b` inconsistent. Starting from `x₀` rather than `0` keeps a feasible start. If the violation at
-   the point is above the tolerance, the result is `LocallyInfeasible` there. If `f` is
-   `OutOfDomain` there, it is `Stopped` with the point as its `BestIterate`.
+   the point is above the tolerance, the result is `LocallyInfeasible` there, whether or not `f` is
+   defined at it. Otherwise, if `f` is `OutOfDomain` there, it is `Stopped` with the point as its
+   `BestIterate`.
 2. **Newton's method** from that feasible point [BV ch. 10], with backtracking on `f` alone. There
    is no fallback to the infeasible-start method, which stalls when `A` is rank-deficient and `Ax =
    b` inconsistent.
@@ -2247,7 +2250,8 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
     - `Box` and `SecondOrder`: the projection with its cone-defining entry rounded up until the
       membership test succeeds.
     - `Psd`: the projection `ỹ` shifted to `ỹ + (δ + η)I`, proved by a Cholesky
-      factorization of the block `ỹ + δI`, as for `P`. If that fails, the bound is `WithinTolerance`.
+      factorization of the block `ỹ + δI`, as for `P`, with `δ` also above the most negative
+      eigenvalue that rounding left in `ỹ`. If that fails, the bound is `WithinTolerance`.
     - `Exponential`, `Power` and `GenPower`: the projection moved inward until membership is proved,
       which needs the outward-rounded `exp`, `log` and `pow` of M17.2. Until then, a bound or
       closure that involves such a block with `z̃_b ≠ 0` is `WithinTolerance`.
@@ -2715,7 +2719,8 @@ constructor is not produced for nonlinear problems, because a ray and a point pr
   x̄⟩`.
 
   The gap's terms can be far larger than the gap itself, so a tolerance relative to them can accept
-  a point that is far from optimal. How the gap is measured therefore depends on `g`:
+  a point that is far from optimal. How the gap is measured therefore depends on `g`. In either case
+  a product with a factor exactly zero is zero even beside an infinite bound, never `0 · ∞`:
 
   - **Boxes, simplices and balls.** The gap is written as a sum of nonnegative products, each a
     distance from `ȳ = x̄ − c` to a face times a multiplier, with `c` the set's centre or offset.
@@ -2731,11 +2736,13 @@ constructor is not produced for nonlinear problems, because a ray and a point pr
     | `ℓ₁` ball | `(R − ‖y‖₁)‖v‖∞` and `∣yᵢ∣ (‖v‖∞ − sgn(yᵢ) vᵢ)` |
     | `ℓ₂` ball | `(R − ‖y‖₂)‖v‖₂` and `‖v‖₂‖y‖₂ − ⟨v, y⟩` |
 
+    An infinite side of a box has no product: a gradient that points toward it is a dual
+    infeasibility, which the first test measures.
+
   - **Other terms.** The gap is tested against `ε_abs + ε_rel` times the largest magnitude of its
     three terms, coordinate by coordinate when `g` is separable. The terms are taken in the term's
     own centred coordinates, those of `h(y) + h*(v) − ⟨v, y⟩` at `y = x̄ − c` for `g(x) = h(x − c)`,
-    so a translation does not loosen the test. A product with a factor exactly zero is zero even
-    beside an infinite bound.
+    so a translation does not loosen the test.
 
   The claim is that no point decreases the linearization `f(x̄) + ⟨∇f(x̄), y − x̄⟩ + g(y)` by more
   than the tolerance. It is in the objective's units, like §6.6's gap, and is not a bound on the
@@ -3528,9 +3535,9 @@ result layout of [CVXPYBench] is part of M12, so that results can be contributed
 | :--- | :--- | :--- |
 | **M0** infrastructure | Seven package skeletons, prelude, common stanzas and check, layering lint with fixtures, ormolu, Haddock floor, allocation gate, notices check, CI, Renovate, bibliography verified | CI green on an empty-but-wired tree |
 | **M1** kernels | `nesterov-linalg`: vectors, CSC, AMD, symbolic analysis, LDLᵀ with regularization and refinement, dense factorizations, Krylov methods, a symmetric indefinite LDLᵀ with pivoting (D28; off M3's path) | §16.1 passes; LDLᵀ within 2× of QDLDL on the benchmark matrices |
-| **M2** problems | Conic and oracle forms, cones (`Zero`, `NonNeg`, `Box`), outcomes, the verifier, analysis, scaling, the transformation stack, QPS and MPS readers, the benchmark harness | Every Maros–Mészáros and Netlib problem loads; the verifier accepts reference solutions and rejects perturbed ones |
+| **M2** problems | Conic and oracle forms, cones (`Zero`, `NonNeg`, `Box`), outcomes, the verifier, analysis, scaling, the transformation stack, QPS and MPS readers, the benchmark harness | Every Maros–Mészáros and Netlib problem loads; the verifier accepts reference solutions, except for the nonconvex `VALUES`, which is `Stopped NotConvex`, and rejects perturbed ones |
 | **M3** interior point, LP and QP | The homogeneous embedding, predictor–corrector, the KKT solve, termination, certificates, `solve` | At least 130 of the 137 convex Maros–Mészáros problems `Solved Full`, and `VALUES`, which is nonconvex, `Refused`; every Netlib infeasible problem returns a verified certificate |
-| **M4** robustness | Presolve and postsolve, the dualizer, set-backs and remedies, the second chance, fallback plumbing, metamorphic tests | §16.2 passes; no problem solved at M3 is lost; failure rate on Maros–Mészáros no worse than Clarabel's |
+| **M4** robustness | Presolve and postsolve, the dualizer, set-backs and remedies, the second chance, fallback plumbing, metamorphic tests | §16.2 passes; no problem solved at M3 is lost; failure rate on the 137 convex Maros–Mészáros problems no worse than Clarabel's |
 | **M5** cones | `SecondOrder` with sparse expansion, `Psd` with chordal decomposition, `Exponential`, `Power`, `GenPower`; CBF and SDPA readers | At least 90% `Solved` on the CBLIB and SDPLIB subsets fixed in PLAN M5 |
 | **M6** first-order | ADMM for QP with polishing; conic splitting with Anderson acceleration; PDHG | The [OSQPBench] classes at `Low` and `Medium` with failure rate no worse than OSQP's |
 | **M7** smooth | Line searches, gradient and Newton methods, L-BFGS and L-BFGS-B, proximal methods | Known-answer suite; the unconstrained set of §17.2 ([MGH81] and [Andrei08]), as pinned in PLAN M7.1, to gradient tolerance |
