@@ -404,7 +404,10 @@ benchmark-data pins (`bench/PINS`, sha256 per archive) and reference-solver pins
 
 canopy's rule: `DESIGN.md` for decisions, `PLAN.md` for steps, each directory's `CLAUDE.md` for
 local rules, `CHANGELOG.md` written as changes land, `THIRD-PARTY-NOTICES.md` for attribution.
-**A decision that changes changes this document in the same commit.** D-numbers and section numbers
+**A decision that changes changes this document in the same commit.** Derivations, worked
+counterexamples and individual test cases are not decisions: they go in the Haddock and the tests of
+the code they concern. Those written here before any code existed were removed on 2026-12-28 and can
+be read at commit `b4f4a45`. D-numbers and section numbers
 are cited from elsewhere; keep them stable. Deferred decisions are registered in §20.2 with
 triggers; a fired trigger gets an answer, not a deletion. The sections were renumbered once, on
 2026-12-09, before any code existed, so that mixed-integer and nonconvex optimization sit with the
@@ -878,114 +881,76 @@ while `structure` is present. Presolve's removal of a column `j` fixed at `v` de
 transformation that drops `structure` says so in the `Report`. A problem built without it is
 classified from `P` alone and gets no least-squares solver.
 
-**Convexity of `P`** is not assumed, and it is tested on `P` itself (D30). The KKT matrix of a
-solver cannot test it: its inertia is `(n, m, 0)` exactly when `P + AᵀG⁻¹A ≻ 0` with `G` the
-`(2,2)` block, and the constraint term adds positive curvature as large as `‖A‖²/‖G‖`. On
-`minimize −½x² + x` subject to `x ≥ 0`, whose infimum is `−∞`, every iterate's KKT matrix has
-inertia `(1, 1, 0)` once `H + ε < 1`, regularization masks a negative `P` of size up to `ε`, and
-ADMM's `σI + ρAᵀA` and the matrix-free methods never factor `P` at all. And at the point
-`(x, s, z) = (0, 0, 1)` every test of §6.6 holds exactly. So `convexity :: SymCsc -> Convexity`
-(in `Nesterov.Convexity`, which is not a solver module) runs three tests, in order:
+**Convexity of `P`** is not assumed. It is tested on `P` itself (D30), because a solver's KKT matrix
+cannot test it: the constraint term `AᵀG⁻¹A` and the regularization add positive curvature that
+masks a negative `P`, and the matrix-free methods never factor `P`. `convexity :: SymCsc ->
+Convexity`, in `Nesterov.Convexity`, which is not a solver module, runs three tests in order:
 
-1. every diagonal entry `Pᵢᵢ ≥ 0`;
-2. every row `i` with `Pᵢᵢ = 0` is zero, as it is in any positive semidefinite matrix, so the
-   support `S` of `P` is the set of rows with `Pᵢᵢ > 0`; an LP has `S = ∅` and passes here;
-3. an LDLᵀ of `P_SS + δ·diag(P_SS)` with every expected sign `+`, in the inertia mode of §4.3 with
-   a pivot threshold of zero, over an AMD ordering of `P_SS` alone. The shift is relative to each
-   diagonal entry, so the test is that of the unit-diagonal matrix `H = T⁻¹P_SS T⁻¹`,
-   `T = diag(√Pᵢᵢ)`, and does not depend on the scaling of the variables. A uniform
-   `δ · maxᵢ Pᵢᵢ` would: beside an entry `10²⁰` it is about `10⁴`, and hides the indefinite block
-   `[[1, 2], [2, 1]]`. With `c` the largest number of nonzeros in a row of `L` (§4.2) and
-   `u_mach = 2⁻⁵³` the unit roundoff, `δ = 2(c + 2) · n_S · u_mach` is twice a bound on the
-   factorization's backward error on `H`, valid while `(c + 2) · n_S · u_mach < 1/6`. The bound
-   adapts Theorems 10.3, 10.5 and 10.7 of [Higham02], which are for a dense `RᵀR`, to the sparse
-   up-looking LDLᵀ of §4.3: row `i` of `L` takes part in at most `c` subtractions, and the
-   reciprocal pivot adds two roundings, so `γ_{c+2}` takes the place of `γ_{n+1}`. The test
-   succeeds when `P_SS` is positive semidefinite (singular included) and fails when
-   `λ_min(H) < −2δ`; between the two it may do either, so a pass proves
-   `P_SS ⪰ −2δ·diag(P_SS)`, convexity up to a relative change of `2δ` in `P`'s diagonal. Test 3
-   runs only when `δ ≤ 10⁻⁸`, the `ε` of `High` (§6.6), and the result is `Unproved` otherwise
-   (below).
+1. Every diagonal entry `Pᵢᵢ` is at least `0`.
+2. Every row with `Pᵢᵢ = 0` is zero. The support `S` is the set of rows with `Pᵢᵢ > 0`; an LP has `S
+   = ∅` and passes here.
+3. An LDLᵀ of `P_SS + δ·diag(P_SS)` succeeds with every pivot positive, in the inertia mode of §4.3
+   with a threshold of zero, over an AMD ordering of `P_SS` alone.
 
-The theorems exclude underflow and overflow, so test 3 factors a scaled copy: entry `(i, j)` of
-`P_SS` times `2^(−eᵢ−eⱼ)`, applied as one exponent change, with `eᵢ` chosen so that the scaled
-diagonal lies in `[½, 2)`. This is exact except for an entry that underflows, which is then
-negligible beside `δ`. An entry that overflows has `|Hᵢⱼ| > 1`, which no positive semidefinite matrix
-allows, so it is `Nonconvex`. Without the scaling, the singular but convex `10⁻²⁹⁵ · [[1, 1], [1, 1]]`
-is refused, because the reciprocal of its second pivot overflows.
+The shift in test 3 is relative to each diagonal entry, so the verdict does not depend on the
+scaling of the variables. It is `δ = 2(c + 2) · n_S · u_mach`, with `c` the largest number of
+nonzeros in a row of `L` (§4.2) and `u_mach = 2⁻⁵³`: twice a bound on the factorization's backward
+error, adapted from Theorems 10.3, 10.5 and 10.7 of [Higham02] and valid while `(c + 2) · n_S ·
+u_mach < 1/6`. With `H` the matrix `P_SS` scaled to a unit diagonal, test 3 accepts every positive
+semidefinite `P_SS`, singular included, and rejects every one with `λ_min(H) < −2δ`; between the two
+it may do either. It factors a copy scaled by powers of two to a diagonal near one, so that extreme
+entries neither overflow nor underflow.
 
-**When the shift is too large.** `δ` grows with `c · n_S`, not with the nonzeros of `L`, so a large
-`P` with one dense row can make it too large to prove anything useful. An arrow matrix with
-`n = 10⁶` and a unit diagonal has `δ ≈ 2.2·10⁻⁴`. With last-row entries that give
-`λ_min(P) = −2·10⁻⁴` it would pass test 3, and `x = 0` would be reported `Solved` for
-`min ½xᵀPx`, which is unbounded below. So above the limit `δ ≤ 10⁻⁸`, which is
-`(c + 2) · n_S` of about `4.5·10⁷`, test 3 is not run, and `P` is `Unproved`. The limit is a fixed
-constant, not a setting, and does not follow the accuracy preset, so a verdict never changes with the
-tolerances. It is well inside the range where the error bound is valid. A dense `P` stays under it up
-to `n_S` of about 6,700. `c` and `n_S` come from the symbolic analysis, so the limit is checked before
-any numeric work. A bound taken entry by entry from the row counts might give a smaller `δ` and prove
-more matrices, but it needs its own derivation.
+**A large shift.** `δ` grows with `c · n_S`, and a pass proves little once it is large. When `δ >
+10⁻⁸`, test 3 therefore subtracts the shift instead: an LDLᵀ of `P_SS − δ·diag(P_SS)` with every
+pivot positive proves `P_SS` positive definite, by the same error bound and with no allowance. If a
+pivot is not positive, or `δ` is outside the range where the bound is valid, `P` is `Unproved`. An
+ordinary strictly convex `P` passes: a 250 × 250 grid Laplacian is already above the limit. A large
+singular `P` does not, and needs `lsq` or `squares` (below). The limit is a constant, not a setting,
+so a verdict never changes with the tolerances.
 
-**A `P` that was multiplied out.** `δ` covers the rounding of the factorization, not rounding already
-in `P`. A caller who forms `DᵀD` in `Double` from a `D` with `m` rows puts an error of up to about
-`m · u_mach` into each entry of `H`, and when `D` is rank-deficient that can make `P` indefinite by
-more than `δ` allows: with two proportional columns, refusals begin at about a thousand rows. The
-test then refuses a `P` that is, as stored, slightly nonconvex. `δ` is not raised for this, because `m`
-cannot be read from `P` and a larger shift would hide real negative curvature. The error names the
-remedy, which is to pass `D` itself through `lsq`.
+**Where it runs.** The result is the problem's lazy `convex` field, filled by `mkProblem` and
+refilled by an `update` (§11.4) only when `P` changes, so the factorization is paid for once per
+`P`. No caller can set it. The front end reads it before setup, and a nonconvex `P` is `Refused
+NonconvexObjective` (§5.4) with no solver run; `withSession` returns the same `SetupError`, and an
+`update` to a nonconvex `P` returns an `UpdateError` and leaves the session as it was.
+`Nesterov.Verify` reads it before it returns `Solved` (§6.6), whether or not the front end did.
+Certificates do not need it: a dual ray has `Px = 0`, and a primal certificate does not involve `P`.
 
-A `structure` with `leastSquares` (above) proves `P = DᵀD` and skips the test. The result is the
-problem's `convex` field, a lazy one, which `mkProblem` fills with `convexity p` and an `update`
-(§11.4) refills only when it changes `P`. No caller can set it, since `Problem`'s constructor is not
-exported. The front end reads it before setup, so a nonconvex `P` is `Refused NonconvexObjective`
-(§5.4), a `SetupError`, and no solver runs, and `Nesterov.Verify` reads it before it returns
-`Solved` (§6.6), whether or not the front end did. The two certificates do not need it: `Px = 0`
-makes a dual ray a descent ray of any `P`, and a primal certificate does not involve `P`. The cost
-is one factorization of `P`, no more than one of the KKT matrix, paid once per problem and once per
-`update` of `P` in a session, not at each `resolve`. In a session, `withSession` returns the same
-`SetupError`, and an `update` whose new `P` is nonconvex returns an `UpdateError` and leaves the
-session as it was (§11.4).
+**Sums of squares.** A `P` that `mkProblem` forms itself from squares is convex by construction and
+skips the test, at any memory budget. There are two ways to give one: `leastSquares` (above), and
+`squares`, a list of terms with nonnegative weights, which the modelling language uses (§12.7).
+`mkProblem` forms `P` from the terms, so the two cannot disagree, and a negative or non-finite
+weight is a `ProblemError`. A `PsdMatrix` is abstract; only `psdMatrix :: SymCsc -> Maybe PsdMatrix`
+in `Nesterov.Convexity` makes one, when the three tests return `Convex`. Only the front end and the
+verifier read `squares`, on the original problem, so the transformations of §6.5 drop it. The stored
+`P` is still rounded, so §13.3's safe bounds keep their own factorization.
 
-**Sums of squares.** The modelling language multiplies out `P` itself, as `2w·DᵀD` for
-`w *^ quadrance (d !* x ^-^ constant y)`, and adds such terms up (§12.7). The rounding of those
-products could make test 3 refuse a model that DCP has proved convex, and its user has no `D` to pass
-to `lsq`. So a builder that knows `P` as a sum of squares passes the terms, `squares`, in
-`ProblemData` in place of `P`. `mkProblem` checks that every weight is finite and nonnegative, a
-`ProblemError` otherwise, and forms `P` from the terms, so the two cannot disagree. A `PsdMatrix` is
-abstract, and only `psdMatrix :: SymCsc -> Maybe PsdMatrix` in `Nesterov.Convexity` makes one, by the
-three tests above; it gives `Nothing` when they return `Unproved` too. A `Problem` with `squares` is
-therefore convex by construction and skips the test, as with `leastSquares`, at any memory budget.
-This does not rest on the canonicalizer: a wrong term from it gives the wrong problem, never a
-nonconvex one that is called convex. Only the front end and the verifier read `squares`, both on the
-original problem, so the transformations of §6.5 drop it. The stored `P` is still rounded, so
-§13.3's safe bounds, which need a proof about the stored matrix, keep their own factorization.
+`δ` does not cover rounding already in `P`. A caller who multiplies out `DᵀD` from a rank-deficient
+`D` with many rows can store a slightly nonconvex `P`, which is refused. The error names the remedy,
+which is to pass `D` through `lsq`.
 
-**Over the memory budget.** Rule 9 of §11.3 picks an indirect method because a factorization does
-not fit, and test 3 must not then exhaust the memory that the plan saved. So the field, a
-`ConvexityTest`, has two parts, each its own lazy field, so that reading the first does not run the
-second: the size of the factor `L` and its largest row count `c`, which the symbolic analysis of
-`P_SS` predicts in memory proportional to the nonzeros of `P`, and the verdict of `convexity`. Every
-reader goes through `convexityWithin :: MemoryBudget -> Problem space -> Convexity`, with
+**Over the memory budget.** Test 3 must not exhaust the memory that rule 9 of §11.3 saved. So the
+field, a `ConvexityTest`, has two parts, each lazy: the size of `L` and its row count `c`, from the
+symbolic analysis, and the verdict. Every reader goes through `convexityWithin :: MemoryBudget ->
+Problem space -> Convexity`, with
 
 ```haskell
 data Convexity = Convex | Nonconvex | Unproved WhyUnproved
 data WhyUnproved
   = FactorOverBudget Bytes    -- the predicted size of the factor
-  | ShiftTooLarge Double      -- δ, above the limit of test 3
+  | ShiftTooLarge Double      -- δ, when it is too large for test 3 to prove P convex
 ```
 
-Tests 1 and 2 need no factor and always run, so they still find `Nonconvex`. Test 3 runs only when
-`δ` is within its limit, `Unproved (ShiftTooLarge δ)` otherwise, and the predicted size is within
-the budget of the `Settings` (§11.4), `Unproved (FactorOverBudget size)` otherwise. The limit on `δ`
-is checked first, since no budget lifts it. The answer depends on the budget and the data, never on
-what was evaluated before. `Unproved` does not stop the solve: the solver runs, certificates are
-returned as usual, since they do not need convexity, and a point that passes every other test is
-`Stopped ConvexityUnproved` (§5.4) with the point as its `BestIterate`, never `Solved` (D19). The
-`Report` warns before the solve, with the reason and its number, and names the remedies: a larger
-budget, for `FactorOverBudget` only, and for either reason the least-squares form (`lsq`) or
-`squares`, whose `structure` proves convexity without a factorization. A mixed-integer search cannot
-prune without `Solved` relaxations, so there `Unproved` is `unsolved (Unsupported reason)` (§13.3)
-before the first node.
+Tests 1 and 2 need no factor and always run. Test 3 runs only when the predicted size is within the
+budget of the `Settings` (§11.4). The answer depends on the budget and the data, never on what was
+evaluated before.
+
+`Unproved` does not stop the solve. Certificates are returned as usual, and a point that passes
+every other test is `Stopped ConvexityUnproved` (§5.4) with the point as its `BestIterate`, never
+`Solved` (D19). The `Report` warns before the solve and names the remedies: `lsq` or `squares`, and
+for `FactorOverBudget` also a larger budget. A mixed-integer search cannot prune without `Solved`
+relaxations, so there `Unproved` is `unsolved (Unsupported reason)` (§13.3) before the first node.
 
 Convenience constructors build (P) from the common forms. They are the only place those forms
 exist.
@@ -1137,8 +1102,9 @@ data StopReason = IterationLimit | TimeLimit | Cancelled | Stalled Indication
   attained optimum, or weakly infeasible [PFA17]).
 - `NotConvex` means the verifier was given a point for a `P` that fails the convexity test of §5.1.
   The front end tests before setup and gives `Refused` instead, since it has no point.
-  `ConvexityUnproved` means it was not run to the end, because the factorization it needs is over
-  the memory budget or its shift would be too large to prove convexity: the point passed every other
+  `ConvexityUnproved` means that the test gave no verdict, because
+  the factorization it needs is over the memory budget, or that it could not prove convexity at that
+  size: the point passed every other
   test of §6.6, and its `Measures` say so, but nothing proves that it is optimal.
 - `NodeLimit`, `MinimumWidth` and `UnboundedRelaxation` end a search (§13.5, §14.8). `MinimumWidth`
   means every open node is too narrow to branch on further, and `UnboundedRelaxation` that the
@@ -1207,55 +1173,37 @@ factorization cost of the dual's KKT system is lower, by the symbolic analysis o
 both. Dualization is one more invertible transformation on the stack. It is not applied to
 semidefinite problems, or when `P ≠ 0`.
 
-(P) is already in slack form, so a problem with many more constraints than variables is already in
-the cheap orientation: its KKT system has a block-diagonal `H` and an `n × n` reduced block.
-Writing the dual `max −bᵀz, Aᵀz + q = 0, z ∈ K*` back into (P)'s form naively adds `m` identity rows
-for `z ∈ K*`, so the dual is never smaller in that case. The dualizer therefore strips **variable
-cones** on both sides before it compares. A variable cone is a self-dual cone constraint directly
-on `x`: a `NonNeg` bound row of §5.1, taken one row at a time whatever the size of its `NonNeg`
-block, since a `NonNeg` block's rows are separate cones; or a `SecondOrder` block whose rows are a
-signed identity on distinct variables. Bound rows include the `Box` rows that `lp` and the MPS and
-QPS readers write for every bounded variable. A `Zero` row is never a variable cone, even on one
-variable with coefficient `±1`: `(Zero 1)* = ℝ`, not `Zero 1`, so keeping "the same cone" below
-would force its multiplier to `0` and delete the equality. It stays an ordinary row (presolve,
-when on, usually removes it first, §6.2). §5.3 has no constructor for the dual of a `Box`, so the
-dualizer first splits each `Box` bound row, `a·x + s = b` with `s ∈ [lᵢ, uᵢ]`, into its finite
-sides, `a·x ≤ b − lᵢ` and `a·x ≥ b − uᵢ` (§5.1), as one-row `NonNeg` variable cones. A row of a
-`Box` block other than its `t` row that is not a bound row has no such split, and a problem with one
-is not dualized. That is a row on more than one variable, or a row with no nonzero at all, which
-presolve removes (§6.2) but which remains when presolve is off (§11.3).
+**Variable cones.** Written back into (P)'s form naively, the dual gains one identity row per
+multiplier for `z ∈ K*` and is never smaller. So the dualizer first strips variable cones, self-dual
+cone constraints directly on `x`, from both sides before it compares costs:
 
-The dual's variables are the multipliers `z`, one per row. Variable cones are chosen as whole blocks
-on disjoint sets of variables: a `NonNeg` bound row, from a `NonNeg` block of any size or split
-from a `Box` row, covers its one variable, and a `SecondOrder` block that is a signed identity on
-`k` distinct variables covers all `k` at once, with the covered variables `c` ordered as the chosen
-blocks' rows list them, so that `D_x` below is diagonal and `D_xᵀ = D_x`. A block whose variables
-overlap one already covered is not chosen and stays an ordinary block, its coordinates coupled in
-its own cone; a `SecondOrder` block is never split row by row, because its coordinates have no
-separate sign constraints. Let `c` be the covered variables and `f` the rest. The multipliers `z_x`
-of the chosen blocks appear in rows `c` of the dual's equality `Aᵀz + q = 0` through a block `D_x`
-that is invertible on `c` (a signed identity, or the bound rows' coefficients), so they are
-eliminated: `z_x = −D_x⁻¹(A_{0,c}ᵀz₀ + q_c + E_cᵀz_e)`, with `z₀` the multipliers of the rows that
-are not chosen variable cones and `z_e` those of any second bound on a variable. Their constraint
-`z_x ∈ K_x*` becomes, block by block, the same cone on an affine function of `(z₀, z_e)`, which is
-right because both kinds are self-dual: one `NonNeg` row per bound row, one `SecondOrder` block per
-`SecondOrder` cone. The rows of a `NonNeg` block that are not chosen stay in `z₀` with their own
-sign constraint, so a block that mixes bound rows with general inequalities, `A₀x ≤ b₀, x ≥ 0`
-written as one `NonNeg` block, is split as a `Box` block is. `z_e` keeps its own sign constraint.
-The rows `f` of the equality, `A_{0,f}ᵀz₀ + q_f = 0`, belong to variables with no variable cone
-(free variables, or bounded only by `Box` sides at `±∞`, which split into nothing); they are not
-eliminated and stay in the dual as one `Zero` block. The dual objective's term `−b_xᵀz_x` becomes a
-linear term in `(z₀, z_e)` plus the constant `b_xᵀD_x⁻¹q_c`, which is nonzero whenever a bound is;
-the transformation's `Inverse` (§6.5) carries the constant, so objective values and the gap are
-those of the original. The dual then has `m₀` variables plus one per variable bounded on both sides,
-and `|f|` equality rows, instead of one variable per row of the primal. The comparison can therefore
-favour the dual in the case it helps: many variables constrained directly by cones and few other
-rows, which is the standard form `Ax = b, x ∈ K`. Tests fix that the dualizer is never chosen for a
-problem with `m ≫ n` and no variable cones, and that it is chosen for a standard-form LP with
-`n ≫ m` whether it was built by `lp`, with `Box` bound rows, or written with `NonNeg` rows. Property
-tests on random LPs and SOCPs with free variables, with `SecondOrder` variable cones that share a
-variable with a bound row, and with nonzero bounds require `backward` of the dual's exact solution
-to be an exact solution of the primal, with the same objective value (§16.2).
+- A `NonNeg` bound row (§5.1) is one, taken row by row from a block of any size. The block's other
+  rows stay ordinary rows.
+- A `Box` bound row is first split into its finite sides, each a one-row `NonNeg` variable cone. A
+  problem with a `Box` row, other than the `t` row, that is not a bound row is not dualized, because
+  §5.3 has no constructor for the dual of a `Box`.
+- A `SecondOrder` block whose rows are a signed identity on distinct variables is one, always as a
+  whole.
+- A `Zero` row never is: `(Zero 1)* = ℝ`, so it is not self-dual.
+
+Variable cones are chosen on disjoint sets of variables. A block that overlaps one already chosen
+stays an ordinary block.
+
+**The dual.** Let `c` be the covered variables, `f` the rest, `z_x` the multipliers of the chosen
+cones, `z_e` those of any second bound on a variable, and `z₀` those of all other rows. In rows `c`
+of `Aᵀz + q = 0`, `z_x` appears through a diagonal invertible block `D_x`, so it is eliminated: `z_x
+= −D_x⁻¹(A_{0,c}ᵀz₀ + q_c + E_cᵀz_e)`. Then:
+
+- `z_x ∈ K_x*` becomes the same cones on an affine function of `(z₀, z_e)`;
+- `z₀` and `z_e` keep their own cone constraints;
+- the rows `f`, which belong to variables with no variable cone, stay as one `Zero` block,
+  `A_{0,f}ᵀz₀ + q_f = 0`;
+- the objective gains the constant `b_xᵀD_x⁻¹q_c`, which the transformation's `Inverse` carries
+  (§6.5), so objective values and the gap are those of the original.
+
+The dual has `m₀` variables plus one per variable bounded on both sides, so it is favoured where it
+helps: many variables constrained directly by cones and few other rows, the standard form `Ax = b, x
+∈ K`. It is never chosen for `m ≫ n` without variable cones.
 
 ### 6.4 Scaling
 
@@ -1316,8 +1264,8 @@ the point `(x, s, z) = (0, 0, 1)` passes all of them exactly, and the infimum is
 passes them with a nonconvex `P` is `Stopped NotConvex`, with the point as its `BestIterate`, and
 one whose `P` is `Unproved` (§5.1) is `Stopped ConvexityUnproved`.
 
-Certificates are tested relative to the magnitudes of the terms they cancel, entry by entry and
-block by block, with `ε_inf` the preset's `ε`. A primal infeasibility certificate `z` must satisfy
+Certificates are tested relative to the magnitudes of the terms they cancel, with `ε_inf` the
+preset's `ε`. A primal infeasibility certificate `z` must satisfy
 
 ```
 |(Aᵀz)ⱼ| ≤ ε_inf · (|A|ᵀ|z|)ⱼ   for every column j
@@ -1333,126 +1281,60 @@ dist((−Ax)_b, K_b) ≤ ε_inf · ‖(|A||x|)_b‖∞   for every cone block b
 −qᵀx > ε_inf · |q|ᵀ|x|
 ```
 
-where `|·|` is taken entrywise. `Zero` and `NonNeg` blocks, whose rows scaling may scale one by one
-(§6.4), are tested row by row, each row as a block of one, and so are the rows of `v` in a `Box`
-block; a block-wide `‖·‖∞` would let a large row hide a violation in a small one, and rescaling
-the large row would change the verdict.
+where `|·|` is taken entrywise. The left sides are computed with compensated summation. The tests
+are unchanged by scaling rows (with their cone block), columns, `b`, `q` or `P` by positive factors,
+which absolute thresholds after normalization would not be, so the metamorphic test of §16.2 can
+pass in floating point. Like MOSEK's and Primal's (§3.6 item 3, §3.7 item 4), they measure a
+certificate against the data it combines.
 
-A scalar row has no scale of its own to measure a sign error against: for a `NonNeg` row,
-`dist(zᵢ, ℝ₊) = |zᵢ|` when `zᵢ < 0`, so the second test would demand `zᵢ ≥ 0` exactly, and a
-multiplier that should be `0` but is rebuilt by `backward` (§6.2, §6.3) as a sum of terms of size
-`1` is off by rounding in either direction. So the verifier first projects the certificate's
-`NonNeg` rows, and the `v` rows of `Box` blocks that have an infinite side, onto `K*`, clamping
-each row, and then applies the tests to the projected certificate, which is the one it reports. The
-rounding error moves into `Aᵀz` and `bᵀz`, where `(|A|ᵀ|z|)ⱼ` and `|b|ᵀ|z|` measure it without
-depending on the row's scale. A dual certificate has nothing to clamp: its vector is `x`, and
-`(−Ax)ᵢ` is computed from `x`, so clamping `(−Ax)ᵢ` would change nothing that the other tests see.
-Its sign errors are handled by the snapping below, which changes `x`.
+**Blocks tested row by row.** Scaling may scale the rows of `Zero` and `NonNeg` blocks and the `v`
+rows of a `Box` block one by one (§6.4), so each such row is tested as a block of one. A block-wide
+norm would let a large row hide a violation in a small one.
 
-The entry tests measure a residual against the terms that cancel in it, so where nothing cancels
-they demand an exact zero. A column `j` of `A` with one nonzero, or with terms of one sign, has
-`|(Aᵀz)ⱼ| = (|A|ᵀ|z|)ⱼ`, and the test passes only if `(Aᵀz)ⱼ = 0` in `Double`. An exact
-certificate has zeros there, but an interior-point method's has small positive multipliers in
-`int K*`, of the size of `τ`, and clamping does not move a point already in `K*`. On `x₁ = 1`,
-`x₁ = 2`, `x₂ ≥ 0`, the multiplier of `x₂ ≥ 0` is positive at every iterate, column `x₂` has only
-that row, and the certificate would fail at every `τ > 0`. The dual tests have the same gap: on
-`min ½x₁² − x₂` subject to `x ≥ 0`, every iterate has `x₁ > 0`, and row 1 of `P` has
-`|(Px)₁| = (|P||x|)₁`. So, after clamping, the verifier **snaps** such entries to zero and then
-tests:
-
-- **Primal certificate.** For each column `j` that fails the first test, every `zᵢ` with
-  `Aᵢⱼ ≠ 0` and `|bᵢzᵢ| ≤ ε_inf · |bᵀz|` is set to `0`. Such an entry adds almost nothing to the
-  separation `bᵀz`, which is what the certificate proves; a row with `bᵢ = 0`, such as a bound
-  `x₂ ≥ 0`, always qualifies. Two kinds of block need more than that:
-  - A row `i` of a `Box` block's `v` adds to the separation through the block's `t` row as well,
-    since the `t` row's inequality (below) ties `z_t` to `uᵢz⁻_{v,i} − lᵢz⁺_{v,i}`. Its share is
-    `|bᵢzᵢ + ρᵢ|` with `ρᵢ = uᵢz⁻_{v,i} − lᵢz⁺_{v,i}` (`b_t = 1`, §5.3), which scaling row `i`
-    leaves unchanged, and when it qualifies, `z_{v,i}` is set to `0` and `ρᵢ` is subtracted from
-    `z_t`. As in `completeDual` and the `t`-row test below, `ρᵢ` sums only the finite sides: the
-    `uᵢ` term is left out when `uᵢ = +∞` and the `lᵢ` term when `lᵢ = −∞`, never evaluated as
-    `∞ · 0`, which is `NaN` in `Double`. The clamping above has already made `z⁻_{v,i} = 0` on a row
-    with `uᵢ = +∞`, so leaving the term out changes no finite value. Zeroing `z_{v,i}` alone would
-    leave `z_t` below what the `t` row requires: on `x₁ = −1` with the bounds `x₁ ≥ 0` and `x₂ ≥ 10`
-    as one `Box` block, every iterate has `z_{v,2} = τ > 0`, which column `x₂` fails, and
-    `z_t = −10τ`; with `z_{v,2} = 0` and that `z_t`, the `t`-row test reads `10τ ≤ ε_inf·10τ` and
-    fails at every `τ`.
-  - A block `b` of a non-scalar cone (`SecondOrder`, `Exponential`, `Power`, `GenPower`, `Psd`)
-    that a failing column touches is set to `z_b = 0` as a whole when
-    `Σ_{i∈b} |bᵢzᵢ| ≤ ε_inf · |bᵀz|`, a share that scaling leaves unchanged because §6.4 gives the
-    block a single factor. Zeroing only the entries in the column's rows can move the block out of
-    `K_b*` by a fraction of its size: on `(x₁, 1, −1) ∈ K_exp` and `(x₂, 1, 2) ∈ K_exp`, the second
-    block's multiplier tends to `(−τ, (log 2 − 1)τ, τ/2)`, and zeroing its first entry leaves
-    `(0, −0.307τ, 0.5τ)`, at relative distance `0.61` from `K_exp*` for every `τ`. A block that
-    carries more than that share of the separation is snapped entry by entry, as a scalar row is.
-
-  Snapping then runs on each block that fails its own test, whether or not any column, in the block
-  or elsewhere, failed the first: a non-scalar block that fails its cone test, and a `Box` block that
-  fails its `t`-row test. The blocks are tested after the columns have been snapped, on the values
-  that leaves, because a large row of a `Box` block can hide a rounding error in a small one until it
-  is zeroed. On `x₁ + x₂ = 1`, `x₁ + x₂ = 2` with `x₂ ∈ [0, 1]` and `x₃ ≥ 5` in one `Box` block,
-  `z_{v,2} = −5·10⁻¹⁷`, `z_{v,3} = 10⁻⁹` and `z_t = −5·10⁻⁹` pass the `t`-row test, `5·10⁻¹⁷`
-  against `10⁻¹⁶`. Column `x₃` fails, and snapping it leaves `z_{v,3} = z_t = 0`, where the test
-  reads `5·10⁻¹⁷` against `5·10⁻²⁵`. The block then fails and `z_{v,2}` is snapped too.
-  Rounding in `backward` (§6.2, §6.3) or in conic splitting (§8.2) leaves such a block, when it
-  should be zero, at a size the column test cannot see and the block test cannot forgive: on
-  `x₁ + x₂ = 1`, `x₁ + x₂ = 2` and `(1, x₂) ∈ SecondOrder 2`, a multiplier `z_b = (0, −10⁻¹⁶)` gives
-  `|(Aᵀz)₂| ≤ 10⁻¹⁶`, within `ε_inf · (|A|ᵀ|z|)₂ = 2·10⁻⁸`, and `dist(z_b, K_b*) = 7·10⁻¹⁷`,
-  against `ε_inf · ‖z_b‖∞ = 10⁻²⁴`; a finite `Box` row `x₂ ∈ [0, 1]` fails its `t`-row test the
-  same way. The failing block is treated as a failing column's block is: a non-scalar block is
-  zeroed whole when its share qualifies and otherwise entry by entry; in a `Box` block each `v` row
-  whose share qualifies is zeroed, and `z_t` is then replaced by `completeDual`'s value (§5.3) for
-  the snapped `z_v` when that moves `z_t` by no more than `ε_inf · |bᵀz|`, since `z_t` has no
-  column and the `t`-row test is the only one it enters.
-- **Dual certificate.** For each row `i` that fails the `P` test or its scalar-row cone test, and
-  for each block `b` of a non-scalar cone that fails its cone test, every `xⱼ` with `Pᵢⱼ ≠ 0` or
-  `Aᵢⱼ ≠ 0` (for a block, `A_{b,j} ≠ 0`) and `|qⱼxⱼ| ≤ ε_inf · |qᵀx|` is set to `0`. That also
-  covers a variable's bound row whose entry postsolve leaves at `xⱼ = −10⁻¹⁶`. The blocks are
-  needed: on `min −x₂` subject to `‖x₁ − 2‖₂ ≤ 1` (a `SecondOrder 2` block) and `x₂ ≥ 0`, every
-  iterate has `x₁` between `τ` and `3τ`, so `(−Ax)_b = (0, x₁)` is at distance `x₁/√2` from the
-  cone, against a scale of `x₁`, while no `P` row or scalar row fails on `x₁`.
-
-Snapping is one pass, over the failing columns and then the blocks that fail after them, or over the
-failing rows and blocks, so it is deterministic and costs one sweep of `A` and `P`. Every share in
-the pass is compared with `|bᵀz|` or `|qᵀx|` as it stood before the pass, after clamping: the
-threshold is frozen, so the order in which entries are zeroed cannot change which ones qualify. The
-snapped certificate is renormalized to `bᵀz = −1` or `qᵀx = −1`, since snapping and clamping both
-change the separation; if the snapped `bᵀz` or `qᵀx` is not negative (many small shares can add up
-to the whole separation), there is nothing to renormalize and the certificate fails. Otherwise every
-test above is then applied to it, unchanged, including the cone tests of the blocks whose entries it
-zeroed (zeroing one entry of a `SecondOrder` or `Exponential` block can leave `K*`, and the block
-test reports it). So snapping never accepts a vector that would fail the tests: it only chooses
-which vector to test, and the reported certificate is the snapped one. It keeps the tests'
-invariance: scaling row `i` by `eᵢ` leaves `bᵢzᵢ` unchanged, scaling column `j` leaves `qⱼxⱼ`
-unchanged, and scaling `b` or `q` scales both sides of its criterion.
-
-A `Box` block of a primal certificate is not tested by its `v` rows alone. When both sides of a
-row are finite, that row of `(Box l u)*` allows `z_{v,i}` of either sign, and the block's whole
-constraint is the `t` row's inequality of §5.3. Without that inequality, `z = (z_t, z_v) = (−1, 0)`
-would have `Aᵀz = 0` and `bᵀz = −1`, and would "prove" every finite box infeasible. The verifier
-does not trust a `z_t` from a solver, since conic splitting (§8.2) keeps its own, and it tests
+**The `t` row of a `Box`.** In a primal certificate, the `v` rows alone do not constrain a block
+with finite sides: `(z_t, z_v) = (−1, 0)` would "prove" every finite box infeasible. The verifier
+trusts no solver's `z_t` and tests the inequality of §5.3 in the units of `bᵀz`:
 
 ```
 max(0, Σ_{uᵢ<∞} uᵢ z⁻_{v,i} − Σ_{lᵢ>−∞} lᵢ z⁺_{v,i} − z_t)
     ≤ ε_inf · (|z_t| + Σ_{uᵢ<∞} |uᵢ| z⁻_{v,i} + Σ_{lᵢ>−∞} |lᵢ| z⁺_{v,i})
 ```
 
-in the units of `bᵀz`. Scaling row `i` of `v` by `eᵢ` multiplies `lᵢ` and `uᵢ` by `eᵢ` and
-`z_{v,i}` by `eᵢ⁻¹`, so both sides of this test are unchanged, which `‖z_b‖∞` would not be. In
-a dual certificate, `(−Ax)_t = 0`, and `Box l u` at `t = 0` is a sign condition on each row of `v`
-(`≤ 0` where `uᵢ < ∞`, `≥ 0` where `lᵢ > −∞`), so it is tested row by row with no coupling.
+In a dual certificate `(−Ax)_t = 0`, and the block is a sign condition on each row of `v` (`≤ 0`
+where `uᵢ < ∞`, `≥ 0` where `lᵢ > −∞`), tested row by row.
 
-A certificate is reported normalized, `bᵀz = −1` or `qᵀx = −1`. Absolute
-thresholds after that normalization would not do: with `bᵀz = −1`, `Aᵀz` carries the units of
-`A/b`, so scaling one column of `A` by `2⁴⁰` puts a rounding error of `10⁻⁴` into `Aᵀz` that no
-`Double` vector avoids, and scaling `b` by `2⁻⁴⁰` inflates `dist(z, K*)` by `2⁴⁰`. The tests above
-are unchanged by scaling rows (with their cone block), columns, `b`, `q` or `P` by positive
-factors, so the metamorphic test of §16.2 can pass in floating point. Like MOSEK's and Primal's
-(§3.6 item 3, §3.7 item 4), they measure a certificate against the data it combines. The first
-test of each kind has a backward-error reading: there is a perturbation
-of `A` (or `P`) by at most `ε_inf` relative in each entry for which `z` (or `x`) is exactly in the
-null space, and the last says the separation `bᵀz < 0` is larger than the rounding in computing it.
-The left sides are computed with compensated summation, so their own rounding is far below
-`ε_inf` at every preset.
+**Cleaning a certificate before the tests.** Where nothing cancels, these tests demand an exact
+zero, and neither an interior-point iterate, whose inactive multipliers are small but positive, nor
+a certificate rebuilt by `backward`, whose zeros carry rounding, has one. So the verifier first
+cleans the certificate, in one deterministic pass:
+
+1. **Clamp** (primal only). `NonNeg` rows, and `v` rows of `Box` blocks with an infinite side, are
+   projected onto `K*`.
+2. **Snap columns** (primal). For each column that fails the first test, every `zᵢ` in it whose
+   share of the separation is at most `ε_inf · |bᵀz|` is set to `0`.
+3. **Snap blocks** (primal). On the values step 2 leaves, the same is done for each non-scalar block
+   that fails its cone test and each `Box` block that fails its `t`-row test, whether or not a
+   column failed.
+4. **Snap a dual certificate.** For each row that fails the `P` test or its scalar cone test, and
+   each non-scalar block that fails its cone test, every `xⱼ` in it with `|qⱼxⱼ| ≤ ε_inf · |qᵀx|` is
+   set to `0`.
+5. **Renormalize** to `bᵀz = −1` or `qᵀx = −1`. If the separation is no longer negative, the
+   certificate fails.
+
+An entry's share in steps 2 and 3 depends on its row:
+
+- For a scalar row it is `|bᵢzᵢ|`.
+- For a `v` row of a `Box` it is `|bᵢzᵢ + ρᵢ|`, with `ρᵢ = uᵢz⁻_{v,i} − lᵢz⁺_{v,i}` summed over
+  finite sides only, since the row also acts through `z_t`. In step 2, `ρᵢ` is subtracted from `z_t`
+  when the row is snapped. In step 3, `z_t` is reset to `completeDual`'s value (§5.3) if that moves
+  it by at most `ε_inf · |bᵀz|`.
+- For a non-scalar block it is `Σ_{i∈b} |bᵢzᵢ|`, and the block is zeroed whole, because zeroing part
+  of it can leave `K_b*`. A block with a larger share is snapped entry by entry.
+
+Every share is compared with `|bᵀz|` or `|qᵀx|` as it stood after clamping, so the order of the pass
+does not matter. All the tests are then applied, unchanged, to the cleaned certificate, which is the
+one reported. So cleaning can never make the verifier accept a vector that fails the tests: it only
+chooses which vector to test.
 
 - **Tolerances are a preset, not five knobs** (§3.6 item 2): `High` (`ε = 10⁻⁸`, the default),
   `Medium` (`10⁻⁶`), `Low` (`10⁻⁴`), or `Custom`. Each preset has a **reduced** tier (for `High`,
@@ -1668,45 +1550,34 @@ reason (`StepTooSmall`, `NotADescentDirection`, `MaxEvaluations`), which is a se
 Newton with equality constraints has no problem form of its own: `Smooth` and `Composite` (§5.2)
 have no rows, and release 0.1 has no verifier for rows' KKT conditions. It is an internal component
 of `Nesterov.Solver.Smooth`, used by the local NLP solvers of §14.6 for steps on linear equality
-rows, and becomes reachable by users through `minimizeLocal` on a `Nonlinear` whose rows are linear
-equalities, whose variables have no finite bounds, since the method ignores bounds, and whose `f`
-is known convex, when M16.2 adds the row KKT tests. An oracle's linearity and convexity cannot be
-checked (§5.2), so the `Nonlinear` declares them: its `structure` field (§14.2) states that the
-rows are linear, with `A` and `b`, and that `f` is convex, and it must have a `hessian`. Without
-that declaration `minimizeLocal` never chooses this method. Any other such `Nonlinear` goes to the
-local
-solvers of §14.6. It factors its KKT system with `nesterov-linalg`'s quasidefinite LDLᵀ (§4.3), not
-through the linear-solve solver of §10.2, which rule 3 of §2.6 keeps it from importing. The method
-factors in the inertia mode of §4.3 (D24), which requires `(n, m, 0)`; an oracle that claims
-convexity wrongly therefore gives a reported failure, never a step along a direction that is not
+rows. Users reach it through `minimizeLocal`, once M16.2 adds the row KKT tests, on a `Nonlinear`
+whose rows are linear equalities, whose variables have no finite bounds, whose `f` is convex and
+which has a `hessian`. An oracle's linearity and convexity cannot be checked (§5.2), so the
+`Nonlinear` declares them in its `structure` field (§14.2). Any other `Nonlinear` goes to the local
+solvers of §14.6.
+
+It factors its KKT system with `nesterov-linalg`'s quasidefinite LDLᵀ in the inertia mode of §4.3
+(D24), not through the linear-solve solver of §10.2, which rule 3 of §2.6 keeps it from importing.
+An oracle that claims convexity wrongly therefore gives a reported failure, never a step that is not
 one of descent.
 
-The method has two phases. The first always runs: from the start point `x₀`, it computes the
-least-squares point `x₀ + Δx` of `min ½‖Ax − b‖²` nearest `x₀`, from the regularized system
+The method has two phases:
 
-```
-[[δI, Aᵀ], [A, −I]] [Δx; −r] = [0; b − Ax₀]
-```
+1. **Feasibility.** From the start `x₀`, it finds the least-squares point of `Ax = b` nearest `x₀`,
+   from
 
-with iterative refinement toward `δ = 0`, one factorization with the block order and sparsity of
-the KKT matrix `[[∇²f, Aᵀ], [A, 0]]`. Here `r = b − A(x₀ + Δx)`, `(AᵀA + δI)Δx = Aᵀ(b − Ax₀)`, and
-the refinement converges to `Δx = A⁺(b − Ax₀)` even when `A` is rank-deficient and `Ax = b` is
-inconsistent. The matrix has inertia `(n, m, 0)` for every `A`, so the check of §4.3 applies to it
-as to the Newton steps. The other orders do not serve: `[[I, A], [Aᵀ, −δI]] [r; x] = [b; 0]` also
-gives the least-squares point but has inertia `(m, n, 0)`, and `[[I, Aᵀ], [A, −δI]] [x; y] = [0; b]`
-has the right inertia but finds the minimum-norm solution of `Ax = b`, whose `y` grows as `1/δ`
-when `Ax = b` is inconsistent, so its refinement diverges. Projecting `x₀` rather than `0` keeps a
-start that is already feasible: a log barrier or an analytic centre has `dom f` away from `0`, and
-`A⁺b` can lie outside it. If `f` is `OutOfDomain` at the least-squares point, the method stops
-there with `Stopped` and the point as its `BestIterate`; it does not fall back to the
-infeasible-start method, whose stall it exists to avoid. If the violation `‖Ax − b‖`
-there is above the tolerance, `Ax = b` is inconsistent, and the result is `LocallyInfeasible` at
-that point, where the gradient `Aᵀ(Ax − b)` of the violation is zero to rounding by construction;
-`LocalOutcome` has no certificate constructor, and for linear rows that point is the evidence a
-certificate would carry. Otherwise the second phase is Newton's method from that feasible point
-[BV ch. 10], with backtracking on `f` alone. Starting feasible avoids the infeasible-start method's
-stall on a rank-deficient, inconsistent `A`, where the regularized step leaves the residual
-unchanged.
+   ```
+   [[δI, Aᵀ], [A, −I]] [Δx; −r] = [0; b − Ax₀]
+   ```
+
+   with iterative refinement toward `δ = 0`. This form has the KKT matrix's block order and inertia
+   `(n, m, 0)` for every `A`, and its refinement converges even when `A` is rank-deficient and `Ax =
+   b` inconsistent. Starting from `x₀` rather than `0` keeps a feasible start. If the violation at
+   the point is above the tolerance, the result is `LocallyInfeasible` there. If `f` is
+   `OutOfDomain` there, it is `Stopped` with the point as its `BestIterate`.
+2. **Newton's method** from that feasible point [BV ch. 10], with backtracking on `f` alone. There
+   is no fallback to the infeasible-start method, which stalls when `A` is rank-deficient and `Ax =
+   b` inconsistent.
 
 ### 9.3 Termination
 
@@ -1819,41 +1690,27 @@ plan skips every rule whose solver has none: rules 2, 3, 5 and 8. A session at `
 to rule 7, and over the memory budget to rule 9, for an LP as well. Rule 1 with a solver that has no
 session is `Refused`'s `SetupError`, returned by `withSession`.
 
-Rule 3's guards are the constraint classes of §11.2. `structure` is filled whenever the objective
-has the form, also for constrained least squares, constrained lasso or a portfolio model with a
-lasso term, and those fall through to the general rules. The guards also require `c = 0` for 10.3,
-NNLS and the pure lasso: they solve on `(D, y)`, and `½‖Dx − y‖₂² + cᵀx` with `c` outside the
-range of `Dᵀ` can be unbounded, as can the lasso when `|cⱼ|` exceeds `λ` on a zero column of `D`,
-which the general rules detect with a certificate and these solvers cannot (§11.2's certificate
-column). An elastic-net term is strongly convex in the variables its `λ₂` covers, so its
-objective is bounded whatever `c` is on them; a variable it does not cover, with `cⱼ ≠ 0`, can
-still be unbounded, so the guard requires the cover. NNLS needs `x ≥ 0` on every variable: a free
-column is outside its active-set method, and a problem with one falls through to the general
-rules. Both the lasso and the elastic net solve on `(D, y)`, so they need the least-squares
-structure beside the penalty. A
-problem with `c ≠ 0` keeps `structure` for the rules that follow.
+**Rule 3's guards** keep each problem inside the class its solver takes (§11.2). `structure` is
+filled whenever the objective has the form, whatever the constraints, so constrained least squares
+or a portfolio model with a lasso term falls through to the general rules, and keeps `structure`.
+The guards also cover unboundedness, which these solvers cannot detect: with `c ≠ 0`, `½‖Dx − y‖₂² +
+cᵀx` can be unbounded, and so can the lasso. An elastic net is bounded in the variables its `λ₂`
+covers, so it needs only that they include every variable with `cⱼ ≠ 0`. The lasso and the elastic
+net solve on `(D, y)`, so they need the least-squares structure beside the penalty.
 
-Rule 2 leaves out the problems rule 3 takes. Every problem 10.3 takes is unconstrained or has only
-equalities, so without that exclusion rule 2 would catch them all and 10.3 would never run. An
-equality-only least-squares problem with `c ≠ 0` fails rule 3's guard and so stays with rule 2's
-linear solve, which detects unboundedness with a certificate. 10.3 solves on `D` and never forms
-`DᵀD`, which squares the condition number.
+**Rule 2** leaves out the problems rule 3 takes, or 10.3 would never run: 10.3 solves on `D` and
+never forms `DᵀD`. An equality-only least-squares problem with `c ≠ 0` stays with rule 2's linear
+solve, which detects unboundedness with a certificate.
 
-The plan is made from the analysis (§6.1), before presolve runs. When it chooses 10.3 or 10.4,
-which need `structure`, presolve runs only reductions that carry `structure` exactly (§5.1): fixed
-columns, and row reductions that leave the objective alone. It skips any other column reduction,
-such as eliminating a column singleton that is a column of `D` or a lasso epigraph column `tⱼ`. So
-the chosen solver always receives the `structure` it was chosen for.
+**What a plan asks of the pipeline.** The plan is made from the analysis (§6.1), before presolve
+runs, so the pipeline must preserve what the chosen solver needs:
 
-When it chooses the network simplex (10.8), the node–arc incidence matrix must survive the same way.
-The dualizer (§6.3) is skipped: a minimum-cost flow problem with many more bounded arcs than nodes
-is just what its cost comparison would dualize, and the dual's matrix is the incidence matrix's
-transpose, not an incidence matrix. Scaling (§6.4) is skipped except for the objective factor `σ`:
-row factors `e_u ≠ e_v` turn an arc's column `(+1, −1)` into `(+e_u d_j, −e_v d_j)`, a generalized
-network with gains, which has no spanning-tree basis with `±1` pivots. Presolve runs only reductions
-that keep every column's entries in `{0, ±1}` with at most one of each sign: fixed columns, bound
-tightening, and removal of empty rows (isolated nodes). Recognition (§10.8) is repeated on the
-working problem, and a failure there is a planner bug that a test fixes, not a fallback.
+- For 10.3 and 10.4, presolve runs only reductions that carry `structure` exactly (§5.1): fixed
+  columns, and row reductions that leave the objective alone.
+- For the network simplex (10.8), the working problem must stay a node–arc incidence matrix. The
+  dualizer is skipped, scaling applies only the objective factor `σ`, and presolve runs only fixed
+  columns, bound tightening and removal of empty rows. Recognition (§10.8) is repeated on the
+  working problem; a failure there is a planner bug, not a fallback.
 
 **Fallbacks** are appended to whatever was chosen: after the interior-point method, the same with
 presolve off and stronger regularization, then conic splitting warm-started from its best iterate;
@@ -2197,43 +2054,32 @@ where a value enters `P`, `q`, `A` or `b` linearly, and nowhere else:
 - as an additive constant, through `param :: Param m f g -> Expr m f 'Constant g`.
 
 It is not accepted by `^/`, `!!/` or `lerp`, whose coefficient enters as a reciprocal or needs a
-runtime witness, nor by `psd` (a `quadForm` in a constraint puts `P^{1/2}` into `A`), nor by any
-atom of §12.3 through `param`'s result: a `'Constant` expression is accepted by those atoms, so
-`exp (param p)` type-checks. The types therefore make every parameter enter through a
-linear-coefficient or constant position, but they do not see how many: `p₁ *^ (p₂ *^ x)` and
-`p₁ *^ param p₂` are well-typed and bilinear in the parameters. A static check would need a fifth
-index on every `Expr`, recording whether it holds a parameter, on every operator of §12.3–§12.5
-(D29). Instead, DPP [DPP] is checked when `compile` runs, over the untyped term, by
-`Nesterov.Expr.Param` as it builds the map, as CVXPY's `is_dpp` does: the value-level DCP check of
-§12.8 is run again with every additive parameter, one that entered through `param`, read as
-`'Affine` rather than `'Constant`, and a product whose two sides both hold parameters is refused. A
-parameter that is the coefficient of a linear operator is still read as a constant of its declared
-sign: read as `'Affine`, it would make `p *^ x` a product of two nonconstant expressions, which
-§12.8 rejects. Either failure makes `compile` return `NotDpp` with the location of the term. The
-types read `exp (param p)` as a constant, so `minimize (negated (exp (param p)))` compiles as a
-program; with `p` affine its objective is concave, and it is `NotDpp`. A parameter inside a
-nonlinear atom's affine argument is DPP: `sumSquares (d !* x - param y)` puts `y` into `q = −dᵀy`,
-`norm (p *^ x)` puts `p` into `A`, and both compile. So does an argument that holds a parameter and
-no variable, as in `max x (param p) <=. 1` or `exp (param p) <=. x`: `Canon` gives it an auxiliary
-column `u` with the row `u = p`, so `p` enters `b`, and the atom's graph implementation sees only
-variables.
+runtime witness, nor by `psd`, since a `quadForm` in a constraint puts `P^{1/2}` into `A`.
 
-A quadratic form kept in `P` (§12.3, D1) would break this when its argument's coefficients hold a
-parameter. `sumSquares (p *^ x)` passes the rule above, but `P = p²I` is not affine in `p`. So when
-the linear part of a quadratic form's argument `e = Dx − y` holds a parameter, `Canon` adds a column
-block `t` with the equality rows `t = Dx − y` and puts `½‖t‖²` in the objective, with `P = I` on
-`t`, as CVXPY's QP path does. The parameter then enters `A` linearly. A quadratic form whose `D`
-holds no parameter stays in `P` as before. Its own `P` is then fixed, but a parameter that scales
-the whole form from outside, as in `w *^ quadrance (d !* x ^-^ constant y)` or `w *^ quadForm sigma
-x`, which `paretoWeighted` builds (§14.7), puts `w` into `P = 2w·DᵀD` linearly, and the map gives
-the weights of `squares` (§5.1), from which the session forms `P`. A weight is never negative,
-because DCP accepted the term on the declared signs and `resolveWith` checks them (below), so no
-convexity test runs. The entries of such a `P` are written into the session's pattern even when `w =
-0` makes them `0.0`, so the pattern stays fixed across `resolveWith` (§11.4). A product of `w` with
-a parameter in `y` is a product of two parameters, and `NotDpp` as above. The objective's constant,
-`½‖y‖²` here, can be quadratic in the parameters. It is not part of the affine map: `resolveWith`
-evaluates it from the parameter values and passes it to the session as `offset` (§5.1, §11.4), since
-it changes the reported objective and not the solve.
+**The DPP check.** The types cannot rule out every nonlinear use: `exp (param p)` and `p₁ *^ (p₂ *^
+x)` type-check, and a static check would need a fifth index on every `Expr` (D29). So DPP [DPP] is
+checked when `compile` runs, over the untyped term, by `Nesterov.Expr.Param` as it builds the map,
+much as CVXPY's `is_dpp` does. The value-level DCP check of §12.8 is run again, with two changes,
+and a failure is `NotDpp` with the location of the term:
+
+- a parameter that entered through `param` is read as `'Affine`, not `'Constant`; one that is the
+  coefficient of a linear operator is still a constant of its declared sign;
+- a product whose two sides both hold parameters is refused.
+
+**How a parameter enters the data:**
+
+- Inside a nonlinear atom's affine argument, it goes into `A`, `b` or `q`.
+- When an atom's argument holds a parameter and no variable, as in `max x (param p) <=. 1`, `Canon`
+  adds an auxiliary column `u` with the row `u = p`, so `p` enters `b`.
+- When the linear part of a quadratic form's argument `Dx − y` holds a parameter, `P` would be
+  quadratic in it. `Canon` then adds a column block `t` with the rows `t = Dx − y` and keeps `½‖t‖²`
+  in the objective, as CVXPY's QP path does, so the parameter enters `A`.
+- When a parameter scales a whole quadratic form, as in `w *^ quadrance (d !* x ^-^ constant y)`, it
+  enters `P` linearly: the map gives the weights of `squares` (§5.1), from which the session forms
+  `P`. The weights are never negative, because `resolveWith` checks the declared signs, so no
+  convexity test runs. The pattern of `P` is kept even when `w = 0`.
+- The objective's constant can be quadratic in the parameters and is not part of the map:
+  `resolveWith` evaluates it and passes it to the session as `offset` (§5.1, §11.4).
 
 A model that passes is affine in its parameters in this sense, and `compile` canonicalizes it once
 into a session (§11.4) plus an affine map from parameter values to `q`, `b`, the weights of `P`'s
@@ -2382,74 +2228,49 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
   At a singleton leaf of a convex MIQP it equals the optimum up to rounding; without the `P` terms
   it would not, because a quadratic objective leaves a gap that no dual point of the linear part
   closes.
-  - Every quantity is computed with outward rounding (the one-ulp widening of correctly rounded
-    operations, §14.3), in `Nesterov.LinAlg.Interval`, which M13.3 introduces and §14.3 reuses. A
-    bound computed in round-to-nearest is not safe.
-  - **`P`.** The inequality needs `P ⪰ 0` proved, not observed. Let `S` be the support of `P`,
-    the columns with a nonzero entry; `P` is zero outside `S × S`, so only `P_SS` needs the proof.
-    A floating-point Cholesky factorization of `P_SS + δI` that succeeds gives
-    `L̃L̃ᵀ = P_SS + δI + E`, and with an outward-rounded bound `η ≥ ‖E‖₂` on its backward error
-    that proves `P_SS = L̃L̃ᵀ − δI − E ⪰ −(δ + η)I`. The shift `δ` is chosen above `η`, so the
-    factorization of a positive semidefinite `P` succeeds, and the bound uses `ε = δ + η`, not
-    `δ`: a successful factorization of `P_SS + δI` alone does not prove `P_SS ⪰ −δI`. The bound
-    then subtracts `½ε · max ‖x_S − x̃_S‖₂²` over the box. Restricting to `S` matters: a linear or
-    auxiliary variable outside `S`, such as an epigraph variable with an infinite bound (§14.8) or
-    a free continuous variable of a convex MIQP, would otherwise make this term infinite. The
-    maximum is taken by interval arithmetic. The factorization is done once per problem, since
-    branching changes only bounds. If
-    the factorization fails, convexity is not proved, and the bound is `WithinTolerance`. When
-    `P = 0`, these terms vanish.
-  - **Cones.** On `Zero` blocks `s = 0`, and on `NonNeg` blocks `z̃` is clamped to `z̃ ≥ 0`, which
-    is exact and makes `z̃ᵀs ≥ 0`. Every other block `b` keeps `z̃_b` as it is. An outward-rounded
-    upper bound `d̄_b` on `dist₂(z̃_b, K_b*)` gives `z̃_bᵀs_b ≥ −d̄_b‖s_b‖₂` for `s_b ∈ K_b`, so the
-    bound subtracts `d̄_b · sup ‖s_b‖₂` over the slack's interval bounds, which interval evaluation
-    of `b − Ax` over the box gives. This holds for every cone of §5.3, given a `d̄_b` that is an
-    upper bound. The distance to an approximate projection is not one: a Newton or eigenvalue
-    projection `ỹ` can lie just outside `K_b*`, and then `‖z̃_b − ỹ‖₂` can be below the distance.
-    So `d̄_b` is `‖z̃_b − y‖₂`, rounded up, for a point `y` that outward-rounded evaluation proves
-    to be in `K_b*`:
-    - `Box` and `SecondOrder`: `y` is the projection `ỹ` with its cone-defining entry (the `t`
-      part) rounded up until the membership test, in `+`, `−`, `×` and `sqrt` with outward
-      rounding, succeeds.
-    - `Psd`: an approximate dual block can be outside `Psd` by much more than rounding, by the
-      tolerance at `Medium` or `Low` and by any amount in a perturbed point, so a shift of the size
-      of `η` would fail its Cholesky. The block is first projected, `ỹ = Π_Psd(z̃_b)` (§5.3), and
-      `y = ỹ + (δ + η)I`, from a Cholesky of `ỹ + δI` with backward-error bound `η`, as for `P`
-      above, with `δ` chosen above `η` and above the most negative eigenvalue the projection left
-      to rounding. Then `d̄_b` is `‖z̃_b − ỹ‖_F + (δ + η)√k` for a `k × k` block, rounded up: the
-      `√k` multiplies only the small shift, not the distance to the cone. If the factorization
-      still fails, the block has no `d̄_b`, and the bound is `WithinTolerance`, as for `P`.
-    - `Exponential`, `Power` and `GenPower`: membership needs outward-rounded `exp`, `log` and `pow`,
-      which M17.2's per-platform `libm` error table gives. `y` is `ỹ` moved inward along the cone's
-      interior direction until that evaluation proves membership. Before M17.2 these blocks have no
-      `d̄_b`, and a bound or closure that involves one with `z̃_b ≠ 0` is `WithinTolerance`.
+  - **Rounding.** Every quantity is computed with outward rounding (the one-ulp widening of
+    correctly rounded operations, §14.3), in `Nesterov.LinAlg.Interval`, which M13.3 introduces and
+    §14.3 reuses.
+  - **`P`.** The inequality needs `P ⪰ 0` proved, not observed. Let `S` be the columns of `P` with a
+    nonzero entry. A floating-point Cholesky factorization of `P_SS + δI` that succeeds, with an
+    outward-rounded bound `η` on its backward error, proves `P_SS ⪰ −εI` with `ε = δ + η`; `δ` is
+    chosen above `η`, so a positive semidefinite `P` succeeds. The bound then subtracts `½ε · max
+    ‖x_S − x̃_S‖₂²` over the box, by interval arithmetic. Restricting to `S` keeps an unbounded
+    linear or epigraph variable from making this term infinite. The factorization is done once per
+    problem, since branching changes only bounds. If it fails, the bound is `WithinTolerance`.
+  - **Cones.** On `Zero` blocks `s = 0`, and on `NonNeg` blocks `z̃` is clamped to `z̃ ≥ 0`, so
+    `z̃ᵀs ≥ 0`. For every other block the bound subtracts `d̄_b · sup ‖s_b‖₂`, with the supremum
+    over the slack's interval bounds and `d̄_b` an upper bound on `dist₂(z̃_b, K_b*)`. The distance
+    to a computed projection is not such a bound, because the projection can lie just outside
+    `K_b*`. So `d̄_b` is `‖z̃_b − y‖₂`, rounded up, for a point `y` that outward-rounded evaluation
+    proves to be in `K_b*`:
+    - `Box` and `SecondOrder`: the projection with its cone-defining entry rounded up until the
+      membership test succeeds.
+    - `Psd`: the projection `ỹ` shifted to `ỹ + (δ + η)I`, proved by a Cholesky
+      factorization of the block `ỹ + δI`, as for `P`. If that fails, the bound is `WithinTolerance`.
+    - `Exponential`, `Power` and `GenPower`: the projection moved inward until membership is proved,
+      which needs the outward-rounded `exp`, `log` and `pow` of M17.2. Until then, a bound or
+      closure that involves such a block with `z̃_b ≠ 0` is `WithinTolerance`.
 
-    The alternative, moving `z̃_b` itself into `K_b*` by adding the cone's identity element times
-    `d̄_b`, as [Jansson08] does for `Psd`, is exact only when the cone's inradius at that element is
-    one. It is one for `Psd` at `I` in the Frobenius norm (for `I/√k`, of norm one, it is `1/√k`),
-    which is why the `Psd` case above shifts by `I`, but `1/√2` for `SecondOrder`. For example,
-    `z̃ = (0, 1)` has `d̄ = 1/√2`, and `(1/√2, 1)` is still
-    outside the cone. `Exponential`, `Power`, `GenPower` and `Box` have no identity element at all.
-    A block with `d̄_b = 0` contributes nothing, whatever its slack bound. A term whose factor is
-    exactly zero is left out of the sum rather than evaluated, so an infinite bound on the other
-    factor never gives `0 · ∞`.
-  - Bounding the correction needs finite variable bounds, from the data or from presolve's bound
-    tightening. A node with a variable that is still free uses the verified dual objective of a
-    `Solved` outcome. That is accurate to the tolerance, not rigorous, and the bound says so
-    (below). Pruning on it is allowed, because free variables are common in practical models and
-    a search that could not prune them would rarely finish, but its rigour reaches the outcome.
+    Shifting `z̃_b` along the cone's identity element, as [Jansson08] does for `Psd`, does not carry
+    over to the other cones, whose inradius at that element is not one or which have none.
+  - **Zero factors.** A term with a factor exactly zero is left out of the sum rather than
+    evaluated, so an infinite bound on the other factor never gives `0 · ∞`.
+  - **Free variables.** The correction needs finite variable bounds, from the data or from presolve.
+    A node with a variable that is still free uses the verified dual objective of a `Solved`
+    relaxation, which is accurate to the tolerance and marked `WithinTolerance`. Pruning on it is
+    allowed, because free variables are common and the search could not finish otherwise.
 
-  A node is infeasible only when its relaxation returns a verified certificate. A relaxation that
-  ends `Stopped` is branched on, never pruned. A certificate verified to `ε_inf` (§6.6) is not a
-  proof: on `x₁ − (1 + 10⁻⁹)x₂ = 0, x₁ − x₂ = 1` over `[0, 2·10⁹]² ∩ ℤ²`, `z = (1, −1)` passes at
-  `High`, yet `(10⁹ + 1, 10⁹)` is feasible. So closing a leaf on a certificate has a rigour of its
-  own, by the same correction as the bound [NeumaierShcherbina04]. For a primal certificate `z̃`,
-  with `NonNeg` entries clamped to `z̃ ≥ 0` and `d̄_b` as above, any `x` in the node's box with
-  `Ax + s = b, s ∈ K` has `bᵀz̃ − (Aᵀz̃)ᵀx = z̃ᵀs ≥ −Σ_b d̄_b ‖s_b‖₂`. The closure is `Safe` when
-  outward-rounded interval evaluation over the box proves
-  `inf_x (Aᵀz̃)ᵀx − bᵀz̃ − Σ_b d̄_b · sup ‖s_b‖₂ > 0`, which contradicts it. Otherwise, in
-  particular when a variable with a nonzero `(Aᵀz̃)ⱼ` is free, the leaf is still closed, because the
-  search could not finish otherwise, and the closure is `WithinTolerance`.
+- **Closing a node as infeasible** needs a verified certificate; a relaxation that ends `Stopped` is
+  branched on. A certificate verified to `ε_inf` is not a proof, so the closure has a rigour of its
+  own, by the same correction [NeumaierShcherbina04]. It is `Safe` when outward-rounded interval
+  evaluation over the node's box proves
+
+  ```
+  inf_x (Aᵀz̃)ᵀx − bᵀz̃ − Σ_b d̄_b · sup ‖s_b‖₂ > 0
+  ```
+
+  and `WithinTolerance` otherwise, in particular when a variable with a nonzero `(Aᵀz̃)ⱼ` is free.
 - **`Bound`** is the smallest bound over the open nodes, with its rigour: `Safe` when every bound it
   rests on was corrected as above and every leaf closed as infeasible was closed `Safe`, since a
   leaf closed wrongly could hold the optimum; `WithinTolerance` when one bound came from the
@@ -2463,15 +2284,12 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
   the constants of the root's `Inverse`s, `offset` is added, both rounded outward, and with
   `sense = Maximize` the result is negated, so there `Bound` is an upper bound. An infinite bound is
   never negated: `−∞` means "no bound" in either sense.
-- **The gap is measured without `offset`**, as the scale of the continuous gap is (§5.1). With `v`
-  the incumbent's value and `β` the bound, both mapped back through the `Inverse`s to the original
-  space but before `offset` is added and any `Maximize` negation, the absolute gap is `v − β` and
-  the relative gap `(v − β)/|v|`, which is `0` when `v = β` and `∞` when only `v` is zero. Including
-  `offset` would let a constant decide the verdict: with `offset = 10⁹`, an incumbent about `10⁵`
-  from the bound would pass the default relative gap of `10⁻⁴`. The search's stopping test and
-  `verifyMixed` use this same definition, on original-space values, so the constants that presolve
-  moves out of the objective do not matter either. HiGHS and Gurobi include the constant, so with a
-  large `offset` their gaps differ from this one, and the `Report` gives both `v − β` and `offset`.
+- **The gap is measured without `offset`**, so a constant in the objective cannot decide the
+  verdict. With `v` the incumbent's value and `β` the bound, both in the original space but before
+  `offset` is added and any `Maximize` negation, the absolute gap is `v − β` and the relative gap
+  `(v − β)/|v|`, which is `0` when `v = β` and `∞` when only `v` is zero. The search's stopping test
+  and `verifyMixed` use this same definition. HiGHS and Gurobi include the constant, so the `Report`
+  gives both `v − β` and `offset`.
 - **`Infeasible` carries `Exhausted`**, not a certificate: the node count, the reason each leaf was
   closed, and a `Rigour`. An infeasible search has no incumbent, so no finite bound can prune a
   node, and every leaf was closed by a verified certificate (or, in the global search, by an
@@ -2490,17 +2308,13 @@ data Rigour = Safe | WithinTolerance                -- see "Bound" below
   because it claims nothing, and `Unsupported` with the plan's reason (§5.4).
 - **`Unbounded`** is reported for MILP and MIQP only, and only when the proof is exact. For rational
   data, an integer-feasible point and a ray of the relaxation prove that the mixed-integer problem
-  is unbounded, because the integer hull has the relaxation's recession cone [Meyer74]. `Double`
-  data is rational, but a ray verified to the tolerance `ε_inf` is not a ray: a nearly singular
-  system can pass it when the integer feasible set is a single point. So the ray is rounded to a
-  rational vector and checked **exactly**, in rational arithmetic on the `Double` data: `Ad` in the
-  recession cone of the rows, `dⱼ ≥ 0` where `lowerⱼ > −∞` and `dⱼ ≤ 0` where `upperⱼ < ∞` (the
-  recession cone of the bounds, which are not rows), `qᵀd < 0`, and for MIQP `Pd = 0`. Without the
-  bound conditions, `min −x` over a binary `x` with no rows would pass `d = (1)`. The proof also
-  does not cover the constructs that the relaxation leaves out, so `Unbounded` is never reported
-  when the problem has SOS sets, semi-continuous or semi-integer variables, or disjunctions. In
-  every other case, and for conic problems, where the same pair proves nothing, the search continues
-  or stops with `Feasible`.
+  is unbounded, because the integer hull has the relaxation's recession cone [Meyer74]. A ray
+  verified to `ε_inf` is not enough, so it is rounded to a rational vector and checked in rational
+  arithmetic on the `Double` data: `Ad` in the recession cone of the rows, `dⱼ ≥ 0` where `lowerⱼ >
+  −∞`, `dⱼ ≤ 0` where `upperⱼ < ∞`, `qᵀd < 0`, and for MIQP `Pd = 0`. It is never reported for a
+  problem with SOS sets, semi-continuous or semi-integer variables, or disjunctions, which the
+  relaxation leaves out. In every other case, and for conic problems, the search continues or stops
+  with `Feasible`.
 - **Cuts are not trusted for feasibility.** The incumbent is checked against the original rows,
   never against rows added by cuts. An invalid cut can therefore cost optimality, which shows as a
   wrong `Bound`, but it cannot produce an infeasible answer. §13.4 limits how cuts are made.
@@ -2890,115 +2704,71 @@ constructor is not produced for nonlinear problems, because a ray and a point pr
   `sense = Maximize`, and a constant in the objective is part of `f`. The oracle form `f + g` (§5.2)
   has no rows, and its test is split by units:
   - **Primal:** `x ∈ dom g`, measured as `dist(x, dom g)` against `1 + ‖x‖∞`.
-  - **Dual:** with `x̄` the projection of `x` onto `dom g` and `w = −∇f(x̄)`, two tests. Dual
-    feasibility: `dist(w, dom g*)` against `ε_abs + ε_rel·‖∇f(x̄)‖∞`. Complementarity: the
-    Fenchel–Young gap `g(x̄) + g*(v) − ⟨v, x̄⟩ ≥ 0` at `v = Π_{dom g*}(w)`, against `ε_abs + ε_rel`
-    times the largest magnitude of its three terms, where a product with a factor exactly zero
-    is zero even beside an infinite bound, never `0 · ∞`; for a separable `g`, coordinate by
-    coordinate, so a large coordinate cannot hide a small one. The gap is zero exactly when
-    `v ∈ ∂g(x̄)`. The three terms are taken in the term's own centred coordinates: for a translated
-    term `g(x) = h(x − c)` they are those of `h(y) + h*(v) − ⟨v, y⟩` at `y = x̄ − c`, and for a box
-    the gap is the complementarity below, tested directly. In `x̄`'s coordinates `g*(v)` and
-    `⟨v, x̄⟩` both carry `⟨v, c⟩`, which cancels in the gap but not in the scale: on
-    `min ½(x − 10¹⁰)²` over `[10¹⁰ + 1, 10¹⁰ + 2]`, the maximum `x = 10¹⁰ + 2` has gap `2` and
-    terms near `2·10¹⁰`, so the `High` tolerance would be about `200` and the maximum would pass.
-    Every `Simple` term of §9.4 gives `g*` and the projection onto `dom g*` beside
-    its `prox`: in closed form for the norms, the elastic net, boxes, simplices and balls (the
-    `ℓ₁` ball by sorting), and through §5.3's projections for the cone indicators, where
-    `dom g* = −K*`, `g* = 0` on it, and the gap is `−⟨v, x̄⟩`.
+  - **Dual:** with `x̄` the projection of `x` onto `dom g`, `w = −∇f(x̄)` and `v = Π_{dom g*}(w)`,
+    two tests. Dual feasibility: `dist(w, dom g*)` against `ε_abs + ε_rel·‖∇f(x̄)‖∞`.
+    Complementarity: the Fenchel–Young gap `g(x̄) + g*(v) − ⟨v, x̄⟩ ≥ 0`, which is zero exactly when
+    `v ∈ ∂g(x̄)`.
 
-    Centring is not enough when `g*` is not separable: its terms can still be far larger than the
-    gap. On the simplex `Δ₃` (`g*(v) = maxᵢ vᵢ`) with `f(x) = (−10⁹ + 0.5)x₁ − 10⁹x₂`, the vertex
-    `x̄ = (1, 0, 0)` is not optimal (`(0, 1, 0)` is better by `0.5`), and its gap is `0.5` against
-    terms of `10⁹`, which `High` would pass. So for the simplex and the balls, as for the box, the
-    gap is written as a sum of nonnegative products, each a distance from `ȳ = x̄ − c` to a face
-    times a multiplier, and each product is tested against `ε_abs` plus its own rounding, an
-    outward-rounded small multiple of `u_mach` times the product with each difference in it replaced
-    by the largest magnitude of the two terms it subtracts, as for the box below. On `Δ₃` that is
-    `yᵢ · max(|maxⱼ vⱼ|, |vᵢ|)`, about `10⁹`, not the factors `1` and `0.5` themselves:
-    -  simplex `{y ≥ 0, Σyᵢ = R}`: `Σᵢ yᵢ (maxⱼ vⱼ − vᵢ)` (above, `0.5` against `≈ 2·10⁻⁷`,
-      rejected);
-    - `ℓ∞` ball of radius `R`: `Σᵢ |vᵢ| (R − sgn(vᵢ) yᵢ)`;
-    - `ℓ₁` ball: `(R − ‖y‖₁)‖v‖∞ + Σᵢ |yᵢ| (‖v‖∞ − sgn(yᵢ) vᵢ)`;
-    - `ℓ₂` ball: `(R − ‖y‖₂)‖v‖₂ + (‖v‖₂‖y‖₂ − ⟨v, y⟩)`, the radial and the angular parts. On the
-      ball of radius `10¹⁰` with `f = −x₁`, the point at angle `10⁻⁴` from the minimizer has angular
-      part `50`, against `≈ 2·10⁻⁶`, and is rejected.
+  Every `Simple` term of §9.4 gives `g*` and the projection onto `dom g*` beside its `prox`: in
+  closed form for the norms, the elastic net, boxes, simplices and balls, and through §5.3's
+  projections for the cone indicators, where `dom g* = −K*`, `g* = 0` on it, and the gap is `−⟨v,
+  x̄⟩`.
 
-    Each identity holds for `y` in the set, which the primal test has already measured; the
-    products are evaluated at `ȳ`, the projection, so they are nonnegative in exact arithmetic.
+  The gap's terms can be far larger than the gap itself, so a tolerance relative to them can accept
+  a point that is far from optimal. How the gap is measured therefore depends on `g`:
 
-    The claim the gap makes is `v ∈ ∂_η g(x̄)` with `η` the tolerance, the `η`-subdifferential: no
-    point decreases the linearization `f(x̄) + ⟨∇f(x̄), y − x̄⟩ + g(y)` by more than `η`. It is in
-    the objective's units, like §6.6's gap, and not a bound on the stationarity residual: where `g`
-    is curved (the `ℓ₂` ball, the elastic net's `½λ₂‖x‖²`), the gap is quadratic in the distance
-    from `v` to `∂g(x̄)`, so on `minimize −x + ½x²` the point `x = 1.0001`, with residual `10⁻⁴`,
-    has gap `5·10⁻⁹` and passes `High`. The objective there is within `5·10⁻⁹` of the minimum, which
-    is what `FirstOrder` reports for `f + g`. The residual itself is not tested, for the reason
-    below.
+  - **Boxes, simplices and balls.** The gap is written as a sum of nonnegative products, each a
+    distance from `ȳ = x̄ − c` to a face times a multiplier, with `c` the set's centre or offset.
+    Each product is tested by itself, against `ε_abs` plus an outward-rounded small multiple of
+    `u_mach` times the product with each difference in it replaced by the larger of the two terms it
+    subtracts:
 
-  The distance `dist(w, ∂g(x̄))` is not used. `∂g` jumps at every bound and kink: on
-  `min_{x∈[0,10]} 0.5x`, the point `x = 10⁻¹⁶` has `∂g = N_{[0,10]}(x) = {0}` and distance `0.5`,
-  and on `min ½(x − 0.5)² + |x|`, `x = 10⁻¹⁵` has `∂g = {1}` and distance `0.5`, though both are
-  within rounding of the minimizer. The gap is continuous up to the boundary: `5·10⁻¹⁷` and
-  `5·10⁻¹⁶` there. For a box `g` the two tests are the bound KKT conditions of the item above, with
-  `λₗ = max(0, ∇f(x̄))` on the lower bounds and `λᵤ = max(0, −∇f(x̄))` on the upper ones as the
-  bound multipliers, and the gap their complementarity `Σ (x̄ᵢ − lᵢ)λₗᵢ + (uᵢ − x̄ᵢ)λᵤᵢ`. Each
-  product is tested against `ε_abs` plus the rounding of its difference, an outward-rounded small
-  multiple of `u_mach · max(|x̄ᵢ|, |lᵢ|) · λₗᵢ` (and likewise with `uᵢ`), never against
-  `ε_rel · |lᵢ| · λₗᵢ`, which would grow with the offset of the bound. The
-  proximal-gradient residual `‖x − prox_g(x − ∇f(x))‖∞` is not used either. It is in the units of
-  `x` and stops growing at the edge of `dom g`, while `‖∇f(x)‖∞` does not. For `f(x) = 10⁹x` and `g`
-  the indicator of `[0, 10]`, the maximum `x = 10` has residual `10`, which equals `10⁻⁸·‖∇f‖∞`, so
-  that test would certify a maximum at `High`. The test here rejects it: the gap is
-  `(10 − 0)·10⁹ = 10¹⁰`, as large as its largest term.
+    | Set | Products |
+    | :--- | :--- |
+    | box `[l, u]` | `(x̄ᵢ − lᵢ)λₗᵢ` and `(uᵢ − x̄ᵢ)λᵤᵢ`, with `λₗ = max(0, ∇f(x̄))` and `λᵤ = max(0, −∇f(x̄))`: the bound KKT conditions of the item above |
+    | simplex `{y ≥ 0, Σyᵢ = R}` | `yᵢ (maxⱼ vⱼ − vᵢ)` |
+    | `ℓ∞` ball of radius `R` | `∣vᵢ∣ (R − sgn(vᵢ) yᵢ)` |
+    | `ℓ₁` ball | `(R − ‖y‖₁)‖v‖∞` and `∣yᵢ∣ (‖v‖∞ − sgn(yᵢ) vᵢ)` |
+    | `ℓ₂` ball | `(R − ‖y‖₂)‖v‖₂` and `‖v‖₂‖y‖₂ − ⟨v, y⟩` |
+
+  - **Other terms.** The gap is tested against `ε_abs + ε_rel` times the largest magnitude of its
+    three terms, coordinate by coordinate when `g` is separable. The terms are taken in the term's
+    own centred coordinates, those of `h(y) + h*(v) − ⟨v, y⟩` at `y = x̄ − c` for `g(x) = h(x − c)`,
+    so a translation does not loosen the test. A product with a factor exactly zero is zero even
+    beside an infinite bound.
+
+  The claim is that no point decreases the linearization `f(x̄) + ⟨∇f(x̄), y − x̄⟩ + g(y)` by more
+  than the tolerance. It is in the objective's units, like §6.6's gap, and is not a bound on the
+  stationarity residual, which can be much larger where `g` is curved. Two common tests are not
+  used. `dist(w, ∂g(x̄))` jumps at every bound and kink, so it rejects points within rounding of a
+  minimizer. The proximal-gradient residual is in the units of `x` and saturates at the edge of `dom
+  g`, so it can accept a maximum.
 - **`SecondOrder`** adds the sufficient second-order condition: the Hessian of the Lagrangian is
-  positive definite on the null space of `J_A`, the Jacobian of the equalities and of the
-  **strongly active** inequalities, those with `|cᵢ(x)|` and `|λᵢ|` both past the preset's tests
-  (residual within tolerance, multiplier above it). The verifier finds the inertia of
-  `K_A = [[∇²L, J_Aᵀ], [J_A, 0]]` with the pivoting factorization of §4.3 (D28), sparse or dense,
-  and requires it to be exactly `(n, m_A, 0)`: `n` positive, `m_A` negative, none zero. That holds
-  exactly when `J_A` has full row rank and the reduced Hessian is positive definite. It adds no
-  regularization, which would change the inertia it is measuring.
-  - **Weakly active** inequalities (`cᵢ ≈ 0`, `λᵢ ≈ 0`) are not put in `J_A`, and a point that has
-    one is reported `FirstOrder`. Restricting the curvature to `J_A d = 0` with such a row in
-    `J_A` would ignore the directions `d` that move into the feasible side, which the critical
-    cone keeps: on `min_{x ≥ 0} −½x²` at `(x, λ) = (0, 0)`, the global maximum on `x ≥ 0`, the
-    row `x ≥ 0` in `J_A` gives `K_A = [[−1, 1], [1, 0]]`, inertia `(1, 1, 0)`, which would pass.
-  - Counting only negative pivots is not enough. A zero or rank-deficient direction shows as a
-    zero (or rounding-sized) pivot. Duplicate active rows, as in `min −x₁² + x₂²` subject to
-    `x₂ = 0` and `2x₂ = 0`, give inertia `(1, 2, 1)`: two negative pivots, `m_A`, and still a
-    maximum along `x₁`. A pivot below the factorization's backward-error bound counts as zero.
-
-  It reports second order only when this check passes. It needs the Hessian, so `Order` is
-  `FirstOrder` for problems without one.
+  positive definite on the null space of `J_A`, the Jacobian of the equalities and of the **strongly
+  active** inequalities, those with a residual within the tolerance and a multiplier above it. The
+  verifier finds the inertia of `K_A = [[∇²L, J_Aᵀ], [J_A, 0]]` with the pivoting factorization of
+  §4.3 (D28), unregularized, and requires it to be exactly `(n, m_A, 0)`, which holds exactly when
+  `J_A` has full row rank and the reduced Hessian is positive definite. A pivot below the
+  factorization's backward-error bound counts as zero. A point with a **weakly active** inequality
+  (`cᵢ ≈ 0`, `λᵢ ≈ 0`) is reported `FirstOrder`, because the null space would leave out directions
+  into the feasible side along which the point can be a maximum. So is a point of a problem without
+  a Hessian.
 - **`Critical`** is the claim of the convex–concave procedure (§14.7): the point is feasible, and it
-  is optimal for the convex subproblem linearized at itself. `Nesterov.Verify` imports no solver
-  (§2.6 rule 4), so it does not re-solve that subproblem. The claim carries the subproblem in (P)'s
-  form with its primal and dual points, and the verifier does not trust it to be the right
-  subproblem, nor the parameter map behind it: the claim carries no map. The verifier rebuilds the
-  map from the model itself through `Nesterov.Expr.Param` (§12.7), which is not a solver, presolve
-  or scaling module, so rule 4 of §2.6 allows the import; the convex parts `f₀, fᵢ` in it are then
-  the model's by construction. It computes `αᵢ, γᵢ` from the subtracted parts' values and
-  subgradients at the point, through §14.3, takes the penalty weight `τ_k` from the claim, which
-  carries it as a scalar and which the verifier requires to be positive, applies the rebuilt map
-  to them, and requires the
-  claim's `(P)` to equal the result exactly, which `compile`'s determinism (§12.7) makes
-  meaningful. The point the claim reports is therefore the
-  linearization point `x_k` of the final subproblem, not that subproblem's solution, which differs
-  from `x_k` by up to the tolerance and would rebuild a different `(P)`. It then checks, at the
-  accuracy preset: the
-  claim's primal point restricted to the model's variable columns is the point itself to the
-  tolerance; every penalty slack of [Lipp16] is zero; the point is feasible for the original
-  constraints, through §14.3 for those whose graph holds no conic-only leaf (§14.10) and, for each
-  constraint that holds one, as `b − Ax ∈ K` on those rows of the rebuilt subproblem with `x` made
-  of the point in the model's variable columns, zero in the penalty slacks and the claim's values
-  in the auxiliary columns, not as the claim's own primal residual, which is measured at its
-  solution and not at the point (the routing is by the leaves, not the constraint's shape: a scalar
-  `(<=~)` constraint with `lambdaMax` or `sumLargest` on its convex side is scalar, but §14.3
-  cannot evaluate it, so it takes the cone test); and the subproblem's primal–dual pair passes
-  §6.6's conic KKT tests. Any `τ_k > 0` will do: with the slacks zero, the subproblem's KKT
-  conditions, whose slack multipliers lie in `[0, τ_k]`, are those of the linearized problem without
-  slacks, so the point is critical for the original.
+  is optimal for the convex subproblem linearized at itself. The claim reports the linearization
+  point `x_k` of the final subproblem, not that subproblem's solution. It carries the subproblem in
+  (P)'s form, its primal–dual pair and the penalty weight `τ_k`, but no parameter map.
+  `Nesterov.Verify` imports no solver (§2.6 rule 4), so it checks the claim without solving:
+  1. It rebuilds the subproblem: the parameter map from the model, through `Nesterov.Expr.Param`
+     (§12.7), which rule 4 allows; `αᵢ, γᵢ` at the point, through §14.3; and `τ_k` from the claim,
+     required to be positive. The result must equal the claim's (P) exactly, which `compile`'s
+     determinism makes meaningful.
+  2. The claim's primal point, restricted to the model's variable columns, is the point to the
+     tolerance, and every penalty slack of [Lipp16] is zero. Any `τ_k > 0` then gives criticality
+     for the original problem.
+  3. The point is feasible for the original constraints: through §14.3 for a constraint whose graph
+     holds no conic-only leaf (§14.10), and otherwise as `b − Ax ∈ K` on its rows of the subproblem,
+     with the point in the variable columns, zero slacks and the claim's auxiliary values.
+  4. The subproblem's primal–dual pair passes §6.6's conic KKT tests.
 - **`LocallyInfeasible`** is not a proof. It is a point where the constraint violation is positive
   and stationary, which is what a restoration phase that fails can show. Its name says so, and it
   carries the violation and its stationarity measure.
@@ -3186,61 +2956,44 @@ search.
   tightening from reduced costs against the incumbent [Belotti09].
 - **Branching** on a variable that occurs in the term with the largest relaxation error, at a point
   between the relaxation's value and the middle of the box. Reliability pseudo-costs come from §13.5.
-- **Safe bounds** (D17). Every variable in a nonconvex term is bounded, and the correction of
-  [NeumaierShcherbina04] applies to the relaxation's dual point whenever every variable is, with the
-  conic correction and outward rounding of §13.3. That includes the auxiliary variables that
-  canonicalization adds for epigraphs: each gets the bounds of the expression it stands for, by
-  interval evaluation (§14.3). Interval evaluation can be unbounded on a bounded box, where the box
-  reaches a pole of `log`, `1/x` or `tan`. Such a node does not use the free-variable fallback of
-  §13.3. Its bound is `−∞`, unless two things are shown by outward-rounded evaluation. First, the
-  unbounded variable's entry in the dual residual `r_d` is exactly zero. Second, every cone block
-  whose slack involves the variable has `d̄_b = 0`, because an epigraph variable also enters the
-  slack `s = b − Ax`, and an unbounded slack makes the penalty `d̄_b · sup ‖s_b‖₂` of §13.3
-  infinite. Third, the variable is outside the support `S` of `P`, so the quadratic correction `½ε ·
-  max ‖x_S − x̃_S‖₂²` of §13.3 does not reach it; an epigraph variable always is, since
-  canonicalization keeps only the quadratic terms of the objective in `P`. When all three hold,
-  every term of the correction that multiplies the infinite bound has a factor exactly zero and is
-  left out (§13.3). A node with a bound of `−∞` is branched, never pruned, unless the search stops
-  on an unbounded relaxation (below). A variable that is unbounded because it occurs only linearly
-  or in convex terms, and not because of a pole, is the free variable of §13.3: when the three
-  conditions fail for it, as they do whenever `(r_d)ⱼ` is a rounding-sized `10⁻¹⁶` rather than
-  `0.0`, the node uses §13.3's fallback, the verified dual objective of a `Solved` relaxation, and
-  its bound is `WithinTolerance`. It may be pruned on, as in §13.3, so the search finishes, and the
-  outcome's rigour says the bound is not proved. Likewise a node is closed as infeasible only when
-  its certificate's interval check of §13.3 succeeds, or when outward-rounded bound tightening
-  empties its box, which is a proof by itself and is logged as such; a certificate that passes only
-  to `ε_inf` is branched on, not trusted. So every closure is `Safe`, every node bound is `Safe`
-  except one from that fallback, and a problem whose optimum is at a pole, such as `min log x` over
-  `[0, 1]`, ends with the bound `−∞` rather than an invented one.
+- **Safe bounds** (D17). The correction of [NeumaierShcherbina04] applies to the relaxation's dual
+  point, with the conic correction and outward rounding of §13.3. An auxiliary variable of an
+  epigraph gets the bounds of the expression it stands for, by interval evaluation (§14.3). Some
+  variables can still be unbounded, which costs nothing when outward-rounded evaluation shows all
+  three of these for the variable:
+  1. its entry in the dual residual `r_d` is exactly zero;
+  2. every cone block whose slack involves it has `d̄_b = 0`;
+  3. it is outside the support `S` of `P`, as an epigraph variable always is.
+
+  When one fails, the node's bound depends on why the variable is unbounded:
+  - **A pole** of `log`, `1/x` or `tan` in the box makes the bound `−∞`. The node is branched, never
+    pruned.
+  - **A variable that occurs only linearly or in convex terms** is the free variable of §13.3, and
+    the node uses that section's fallback, `WithinTolerance`.
+
+  A node is closed as infeasible only when its certificate's interval check of §13.3 succeeds, or
+  when outward-rounded bound tightening empties its box. A certificate that passes only to `ε_inf`
+  is branched on. So every closure is `Safe`, and so is every node bound except one from the
+  fallback.
 - **Minimum width.** Branching toward a pole never closes a node, and the default node and time
   limits are none (§13.6). `GlobalSettings` therefore has a minimum box width, relative to the root
-  box's width in each variable (default `10⁻⁹`). Only variables in nonconvex terms are branched on
-  for their width, and they are bounded at the root, so the root width is finite; a variable
-  unbounded at the root is never a candidate and its width is not computed, so `∞ / ∞` does not
-  arise. A variable whose interval is narrower is not branched on. A node with no other candidate
-  stays open with its bound, and when only such nodes remain the search stops with `MinimumWidth`
-  (§5.4). `min log x` over `[0, 1]` thus ends after about thirty bisections, with an incumbent near
-  `0`, the bound `−∞`, `Safe`, and `MinimumWidth`. The width is checked against interval bounds, so
-  a stop is never a claim about the optimum.
-- **Unbounded relaxations.** A linear or convex variable may be unbounded, so a node's relaxation can
-  be `DualInfeasible`, with a ray `d` and the bound `−∞`. Two cases differ:
-  - `d` moves a variable of a nonconvex term or an auxiliary variable of one, as at a pole. Branching
-    can tighten that term, so the node is branched as above.
-  - `d` is zero on all of them: with those entries set to zero, it still passes §6.6's test of a dual
-    certificate. Then no branching on a nonconvex term helps. Every row that changes between nodes
-    holds only those variables, on which `d` is zero, so `d` is a ray at every node whose relaxation
-    is feasible. Nor does branching on an integer variable that `d` moves, since the child on the
-    unbounded side keeps the ray.
+  box's width in each variable (default `10⁻⁹`). A variable whose interval is narrower is not
+  branched on. Only variables in nonconvex terms are candidates, and those are bounded at the root,
+  so the root width is always finite. When only nodes without a candidate remain, the search stops
+  with `MinimumWidth` (§5.4): `min log x` over `[0, 1]` ends this way, with the bound `−∞`.
+- **Unbounded relaxations.** A linear or convex variable may be unbounded, so a node's relaxation
+  can be `DualInfeasible`, with a ray `d` and the bound `−∞`. Two cases differ:
+  - `d` moves a variable of a nonconvex term or an auxiliary variable of one. Branching can tighten
+    that term, so the node is branched.
+  - `d` is zero on all of them: with those entries set to zero, it still passes §6.6's test of a
+    dual certificate. Then `d` is a ray at every node whose relaxation is feasible, and no branching
+    removes it, on integer variables included.
 
-  In the second case the bound of any node that holds a feasible point is `−∞` for good, and only a
-  proof of infeasibility or an incumbent is left to find. If there is an incumbent, the search stops
-  at once, with `Feasible`, the bound `−∞` and `UnboundedRelaxation` (§5.4). If there is none, the
-  search goes on with a zero objective in the relaxations and in the local solver. It ends with that
-  same outcome at its first incumbent, whose value is reported under the original objective, or
-  with `Infeasible` when every leaf is closed, or at a limit or `MinimumWidth` with `NoIncumbent`.
-  `min −t + sin x` with `t ≥ 0` and `x` in `[0, 1]` thus stops at the root, where bisecting `x` to the
-  minimum width would take about `10⁹` nodes. The outcome is not `Unbounded` (§14.4): the ray holds
-  to a tolerance, and stopping on it claims nothing, because the bound `−∞` is always true.
+  In the second case only an incumbent or a proof of infeasibility is left to find. With an
+  incumbent, the search stops at once with `Feasible`, the bound `−∞` and `UnboundedRelaxation`
+  (§5.4). Without one, it goes on with a zero objective until its first incumbent, whose value is
+  reported under the original objective, or until every leaf is closed or a limit is reached. The
+  outcome is not `Unbounded` (§14.4), because the ray holds only to a tolerance.
 - **Incumbents**: the local NLP solver of §14.6 at selected nodes, with integers fixed. The
   heuristics of §13.5 run over the relaxation. Every incumbent is verified in the original space at
   the accuracy preset (§13.3).
@@ -3776,7 +3529,7 @@ result layout of [CVXPYBench] is part of M12, so that results can be contributed
 | **M0** infrastructure | Seven package skeletons, prelude, common stanzas and check, layering lint with fixtures, ormolu, Haddock floor, allocation gate, notices check, CI, Renovate, bibliography verified | CI green on an empty-but-wired tree |
 | **M1** kernels | `nesterov-linalg`: vectors, CSC, AMD, symbolic analysis, LDLᵀ with regularization and refinement, dense factorizations, Krylov methods, a symmetric indefinite LDLᵀ with pivoting (D28; off M3's path) | §16.1 passes; LDLᵀ within 2× of QDLDL on the benchmark matrices |
 | **M2** problems | Conic and oracle forms, cones (`Zero`, `NonNeg`, `Box`), outcomes, the verifier, analysis, scaling, the transformation stack, QPS and MPS readers, the benchmark harness | Every Maros–Mészáros and Netlib problem loads; the verifier accepts reference solutions and rejects perturbed ones |
-| **M3** interior point, LP and QP | The homogeneous embedding, predictor–corrector, the KKT solve, termination, certificates, `solve` | At least 130 of 138 Maros–Mészáros problems `Solved Full`; every Netlib infeasible problem returns a verified certificate |
+| **M3** interior point, LP and QP | The homogeneous embedding, predictor–corrector, the KKT solve, termination, certificates, `solve` | At least 130 of the 137 convex Maros–Mészáros problems `Solved Full`, and `VALUES`, which is nonconvex, `Refused`; every Netlib infeasible problem returns a verified certificate |
 | **M4** robustness | Presolve and postsolve, the dualizer, set-backs and remedies, the second chance, fallback plumbing, metamorphic tests | §16.2 passes; no problem solved at M3 is lost; failure rate on Maros–Mészáros no worse than Clarabel's |
 | **M5** cones | `SecondOrder` with sparse expansion, `Psd` with chordal decomposition, `Exponential`, `Power`, `GenPower`; CBF and SDPA readers | At least 90% `Solved` on the CBLIB and SDPLIB subsets fixed in PLAN M5 |
 | **M6** first-order | ADMM for QP with polishing; conic splitting with Anderson acceleration; PDHG | The [OSQPBench] classes at `Low` and `Medium` with failure rate no worse than OSQP's |
@@ -3930,7 +3683,7 @@ measures quality over many seeds against the references (§14.12).
 | D27 | The untyped term, its value-level DCP check, canonicalization and parameter maps live in `nesterov`; `nesterov-model` is the typed facade over them (2026-12-10) | §2.1, §12.6–§12.8 |
 | D28 | A sparse symmetric indefinite LDLᵀ with `1×1` and `2×2` pivoting, delayed pivots and exact inertia, before M18; it replaced D-deferred-12 on 2026-12-10, because the factorization without pivoting cannot factor the NLP KKT matrix or the verifier's | §4.3, §14.4, §14.6 |
 | D29 | DPP is checked at `compile` over the untyped term, not by the types: parameters are typed only by their declared sign and restricted to linear-coefficient and constant positions, and `resolveWith` checks each assignment's sign and finiteness (2026-12-11) | §12.7 |
-| D30 | Convexity of `P` is tested on `P` alone (diagonal signs, zero rows, a shifted all-positive LDLᵀ on its support), by the front end before setup and by the verifier before `Solved`; never inferred from the KKT factorization, whose constraint term masks negative curvature. A `P` that `mkProblem` formed itself from nonnegatively weighted squares is convex by construction and skips the test. When that LDLᵀ is over the memory budget, or its shift is above `10⁻⁸`, the solve still runs, and its point is `Stopped ConvexityUnproved`, never `Solved` | §5.1, §6.6 |
+| D30 | Convexity of `P` is tested on `P` alone (diagonal signs, zero rows, a shifted all-positive LDLᵀ on its support), by the front end before setup and by the verifier before `Solved`; never inferred from the KKT factorization, whose constraint term masks negative curvature. A `P` that `mkProblem` formed itself from nonnegatively weighted squares is convex by construction and skips the test. Above a shift of `10⁻⁸` the shift is subtracted, so that only a strictly convex `P` passes. When that fails, or the LDLᵀ is over the memory budget, the solve still runs, and its point is `Stopped ConvexityUnproved`, never `Solved` | §5.1, §6.6 |
 
 ### 20.2 Deferred
 
