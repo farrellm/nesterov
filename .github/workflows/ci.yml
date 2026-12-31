@@ -1,0 +1,130 @@
+# DESIGN.md §2.8, whose step numbers the comments below use. One GHC, because
+# base ^>=4.21.2.0 admits only 9.12. A step that is not here yet arrives with
+# the PLAN.md step that writes its script.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# An explicit bash runs with -o pipefail, so a failure inside a pipe fails its
+# step.
+defaults:
+  run:
+    shell: bash
+
+env:
+  GHC_VERSION: "9.12.4"
+  CABAL_VERSION: "3.16.1.0"
+  DOCTEST_VERSION: "0.25.0"
+  # The same flags on every cabal command, so no step reconfigures the build.
+  CABAL_FLAGS: --enable-tests --enable-benchmarks --ghc-options=-Werror
+
+jobs:
+  build:
+    name: Build, test, doctest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
+        id: setup
+        with:
+          ghc-version: ${{ env.GHC_VERSION }}
+          cabal-version: ${{ env.CABAL_VERSION }}
+          cabal-update: true
+
+      # The build plan names every dependency's version and flags, so it is the
+      # cache's key.
+      - name: Resolve the build plan
+        run: cabal build all $CABAL_FLAGS --dry-run
+
+      - name: Restore the cabal store
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cache
+        with:
+          path: ${{ steps.setup.outputs.cabal-store }}
+          key: ${{ runner.os }}-ghc-${{ env.GHC_VERSION }}-doctest-${{ env.DOCTEST_VERSION }}-${{ hashFiles('dist-newstyle/cache/plan.json') }}
+          restore-keys: ${{ runner.os }}-ghc-${{ env.GHC_VERSION }}-doctest-${{ env.DOCTEST_VERSION }}-
+
+      - name: Build dependencies
+        run: cabal build all $CABAL_FLAGS --only-dependencies
+
+      - name: Install doctest
+        run: |
+          cabal install doctest-$DOCTEST_VERSION --overwrite-policy=always --installdir="$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # Saved before the build, so that a failing test does not lose it.
+      - name: Save the cabal store
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ steps.setup.outputs.cabal-store }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      # 1
+      - name: Build, with -Werror
+        run: cabal build all $CABAL_FLAGS
+
+      # 2
+      - name: Test
+        run: cabal test all $CABAL_FLAGS --test-show-details=direct
+
+      # 3
+      - name: Doctest
+        run: |
+          for lib in nesterov-linalg nesterov nesterov-model nesterov-blackbox; do
+            cabal repl $CABAL_FLAGS --with-repl=doctest --repl-options=-Wno-missing-export-lists "lib:$lib"
+          done
+
+  lint:
+    name: Lint and format
+    runs-on: ubuntu-latest
+    env:
+      # Each sum is its release archive's, and moves with the version.
+      HLINT_VERSION: "3.10"
+      HLINT_SHA256: ccabc8802a58154699a3583b8dddc5ea2e6d65753a62c45c0e80088ebb16b42b
+      ORMOLU_VERSION: "0.8.0.2"
+      ORMOLU_SHA256: f737b11835537d020d83a497903a392f19d4943aea03b75f76f1c5719d70f9f8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install hlint and ormolu
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -sSfL -o "$RUNNER_TEMP/hlint.tar.gz" "https://github.com/ndmitchell/hlint/releases/download/v$HLINT_VERSION/hlint-$HLINT_VERSION-x86_64-linux.tar.gz"
+          echo "$HLINT_SHA256  $RUNNER_TEMP/hlint.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/hlint.tar.gz" -C "$RUNNER_TEMP"
+          # hlint finds its data/ directory beside the binary, so it stays where it unpacked.
+          echo "$RUNNER_TEMP/hlint-$HLINT_VERSION" >> "$GITHUB_PATH"
+          curl -sSfL -o "$RUNNER_TEMP/ormolu.zip" "https://github.com/tweag/ormolu/releases/download/$ORMOLU_VERSION/ormolu-x86_64-linux.zip"
+          echo "$ORMOLU_SHA256  $RUNNER_TEMP/ormolu.zip" | sha256sum --check
+          unzip -o -q "$RUNNER_TEMP/ormolu.zip" -d "$HOME/.local/bin"
+          chmod +x "$HOME/.local/bin/ormolu"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # 5
+      - name: hlint
+        run: hlint --ignore-glob='lint/fixtures/**' .
+
+      - name: Layering fixtures (§2.6)
+        run: lint/check-layering.sh
+
+      - name: Common stanzas agree across packages (§2.4)
+        run: scripts/check-common-stanzas.sh
+
+      - name: Each package's LICENSE equals the root's (§2.8)
+        run: scripts/check-licences.sh
+
+      # 6: ormolu reads default-extensions from the cabal file; never --no-cabal (§2.5)
+      - name: ormolu
+        run: ormolu --mode check $(git ls-files '*.hs')

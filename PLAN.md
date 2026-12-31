@@ -6,7 +6,7 @@ updates `DESIGN.md` in the same commit if it changes a decision (§2.9). Section
 to DESIGN.md. Steps are numbered `M<n>.<k>` and are in dependency order within a milestone. A step
 marked *(may split)* is expected to review as two PRs; where to cut is stated.
 
-M0 is under way: M0.1 and M0.2 are done, and M0.3 is next.
+M0 is under way: M0.1 to M0.3 are done, and M0.4 is next.
 
 ## Tracks
 
@@ -106,7 +106,7 @@ Exit: CI green on an empty-but-wired tree (§18).
   functions to the kernel namespaces is M0.6's.
 - `lint/fixtures/{reported,allowed}` with at least one case per rule; `lint/check-layering.sh`.
 
-### M0.3 CI
+### M0.3 CI (done)
 
 - `.github/workflows/ci.yml`: steps 1–3 and 5–6 of §2.8 (build, test, doctest, hlint and the three
   check scripts, ormolu), with the cabal store cached on the build plan, as in canopy.
@@ -164,6 +164,8 @@ Exit: §16.1 passes; the numeric LDLᵀ is within 2× of QDLDL on the benchmark 
   `Storable` vectors and their mutable forms in `ST` (D8), with phantom dimension tags (§4.1).
 - The non-finite check of §4.6 rule 5.
 - Properties against list implementations. Benchmarks; each allocates nothing.
+- These are the first `tasty-quickcheck` properties, so CI's test step gains the fixed seed of §16,
+  given only to the suites that have properties: tasty rejects `--quickcheck-replay` in the others.
 
 ### M1.2 Sparse matrices
 
