@@ -90,19 +90,24 @@ jobs:
     name: Lint and format
     runs-on: ubuntu-latest
     env:
+      # Each sum is its release archive's, and moves with the version.
       HLINT_VERSION: "3.10"
+      HLINT_SHA256: ccabc8802a58154699a3583b8dddc5ea2e6d65753a62c45c0e80088ebb16b42b
       ORMOLU_VERSION: "0.8.0.2"
+      ORMOLU_SHA256: f737b11835537d020d83a497903a392f19d4943aea03b75f76f1c5719d70f9f8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install hlint and ormolu
         run: |
           mkdir -p "$HOME/.local/bin"
-          curl -sSfL "https://github.com/ndmitchell/hlint/releases/download/v$HLINT_VERSION/hlint-$HLINT_VERSION-x86_64-linux.tar.gz" \
-            | tar -xz -C "$RUNNER_TEMP"
+          curl -sSfL -o "$RUNNER_TEMP/hlint.tar.gz" "https://github.com/ndmitchell/hlint/releases/download/v$HLINT_VERSION/hlint-$HLINT_VERSION-x86_64-linux.tar.gz"
+          echo "$HLINT_SHA256  $RUNNER_TEMP/hlint.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/hlint.tar.gz" -C "$RUNNER_TEMP"
           # hlint finds its data/ directory beside the binary, so it stays where it unpacked.
           echo "$RUNNER_TEMP/hlint-$HLINT_VERSION" >> "$GITHUB_PATH"
           curl -sSfL -o "$RUNNER_TEMP/ormolu.zip" "https://github.com/tweag/ormolu/releases/download/$ORMOLU_VERSION/ormolu-x86_64-linux.zip"
+          echo "$ORMOLU_SHA256  $RUNNER_TEMP/ormolu.zip" | sha256sum --check
           unzip -o -q "$RUNNER_TEMP/ormolu.zip" -d "$HOME/.local/bin"
           chmod +x "$HOME/.local/bin/ormolu"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
