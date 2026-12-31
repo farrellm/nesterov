@@ -339,16 +339,16 @@ By module name, across packages:
 6. **Unchecked indexing only in `Internal` kernels.** `vector`'s `unsafeIndex`, `unsafeRead`,
    `unsafeWrite` and their relatives may be called only in `Nesterov.LinAlg.Index`, the module the
    `checked` flag switches (§2.7). It is exposed by `nesterov-linalg`, so it is not under rule 1.
-   Its own indexing functions are an hlint `functions:` restriction with `within` set to the kernel
-   namespaces: `Nesterov.LinAlg.Internal.**`, and in `nesterov` `Nesterov.Cone.Internal.**`,
-   `Nesterov.KKT.Internal.**` (KKT assembly, §7.3), `Nesterov.Solver.Simplex.Internal.**` (the
-   sparse LU and its updates, §10.5) and `Nesterov.Expr.Internal.**` (the derivative tape, §14.3).
-   A new kernel namespace is added to this list, and to its lint fixture, in the PR that creates it,
-   and every `PLAN.md` step that writes allocation-free mutable-array code outside these says which
-   `Internal` namespace it adds: so far the presolve eliminations (M4.4), chordal decomposition
-   (M5.6), coordinate descent (M8.4), the dual active set (M8.5), the network simplex (M19.4, its
-   own namespace by rule 3) and, in `nesterov-blackbox`, `Nesterov.BlackBox.Internal.**` (M20.4,
-   M20.8, M20.9).
+   Its own indexing functions are an hlint `functions:` restriction with `within` set to that
+   module's own test and benchmark and the kernel namespaces: `Nesterov.LinAlg.Internal.**`, and in
+   `nesterov` `Nesterov.Cone.Internal.**`, `Nesterov.KKT.Internal.**` (KKT assembly, §7.3),
+   `Nesterov.Solver.Simplex.Internal.**` (the sparse LU and its updates, §10.5) and
+   `Nesterov.Expr.Internal.**` (the derivative tape, §14.3). A new kernel namespace is added to this
+   list, and to its lint fixture, in the PR that creates it, and every `PLAN.md` step that writes
+   allocation-free mutable-array code outside these says which `Internal` namespace it adds: so far
+   the presolve eliminations (M4.4), chordal decomposition (M5.6), coordinate descent (M8.4), the
+   dual active set (M8.5), the network simplex (M19.4, its own namespace by rule 3) and, in
+   `nesterov-blackbox`, `Nesterov.BlackBox.Internal.**` (M20.4, M20.8, M20.9).
 7. **`Control.Lens.**` is banned everywhere.** `linear`'s lenses are van Laarhoven and are used
    through optics' `lensVL`, as canopy does for `lsp-types` (its §2.7).
 
@@ -366,13 +366,15 @@ By module name, across packages:
 - Haddock on every export, with a 100% floor (`scripts/check-haddock.py`, canopy's). The Haddock of
   every algorithmic module names its source by §22 key.
 - **Checked builds.** A cabal flag `checked` (off by default) replaces unchecked indexing with
-  checked indexing and turns on the kernels' internal assertions. It is defined in every package
-  with kernels: `nesterov-linalg`, `nesterov` and `nesterov-blackbox`. How far a command-line `-f`
-  reaches is fragile (a package that lacks the flag, or a dependency such as `nesterov-linalg`,
-  which holds `Nesterov.LinAlg.Index`, outside the targets), so the checked build is a project file,
-  `cabal.project.checked`, which imports `cabal.project` and adds
-  `constraints: nesterov-linalg +checked, nesterov +checked, nesterov-blackbox +checked`. CI runs
-  every test suite twice, once with each project file.
+  checked indexing and turns on the kernels' internal assertions, which are `assert` from
+  `Control.Exception`: `-O2` ignores them, and the flag adds `-fno-ignore-asserts`. It is defined
+  in every package with kernels: `nesterov-linalg`, `nesterov` and `nesterov-blackbox`. How far a
+  command-line `-f` reaches is fragile (a package that lacks the flag, or a dependency such as
+  `nesterov-linalg`, which holds `Nesterov.LinAlg.Index`, outside the targets), so the checked
+  build is a project file, `cabal.project.checked`, which imports `cabal.project` and adds
+  `constraints: nesterov-linalg +checked, nesterov +checked, nesterov-blackbox +checked`. It also
+  passes `--expect-checked` to `nesterov-linalg`'s tests, which fail if the flag did not reach
+  that package. CI runs every test suite twice, once with each project file.
 
 ### 2.8 CI
 

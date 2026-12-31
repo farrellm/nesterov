@@ -28,6 +28,12 @@ common extensions
     OverloadedStrings
     OverloadedLabels
 
+-- DESIGN.md §2.7. Set in all three packages that have it by cabal.project.checked.
+flag checked
+  description: Turn on the kernels' assertions
+  default:     False
+  manual:      True
+
 library
   import:           warnings, extensions
 
@@ -48,6 +54,10 @@ library
     nesterov-prelude (Nesterov.Prelude as Prelude)
 
   default-language: GHC2024
+
+  -- -O2 ignores assertions.
+  if flag(checked)
+    ghc-options: -fno-ignore-asserts
 
 test-suite nesterov-blackbox-test
   import:           warnings, extensions

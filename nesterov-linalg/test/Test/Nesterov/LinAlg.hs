@@ -2,6 +2,7 @@
 module Test.Nesterov.LinAlg (tests) where
 
 import Nesterov.LinAlg (components)
+import Test.Nesterov.LinAlg.Index qualified
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
 
@@ -10,5 +11,6 @@ tests =
   testGroup
     "nesterov-linalg"
     [ testCase "every component is wired" $
-        map fst components @?= ["nesterov-linalg"]
+        map fst components @?= ["nesterov-linalg"],
+      Test.Nesterov.LinAlg.Index.tests
     ]

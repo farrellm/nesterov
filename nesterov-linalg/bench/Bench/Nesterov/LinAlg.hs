@@ -2,6 +2,7 @@
 -- has a row to check (DESIGN.md §2.8 step 8).
 module Bench.Nesterov.LinAlg (benchmarks) where
 
+import Bench.Nesterov.LinAlg.Index qualified
 import Nesterov.LinAlg (components)
 import Test.Tasty.Bench (Benchmark, bench, bgroup, nf)
 
@@ -11,5 +12,6 @@ benchmarks =
   bgroup
     "nesterov-linalg"
     [ bench "render the components" $
-        nf (foldMap (\(name, v) -> name <> " " <> v <> "\n")) components
+        nf (foldMap (\(name, v) -> name <> " " <> v <> "\n")) components,
+      Bench.Nesterov.LinAlg.Index.benchmarks
     ]

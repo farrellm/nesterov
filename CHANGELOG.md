@@ -26,3 +26,7 @@ Written as changes land, not at release (DESIGN.md §2.9).
   the prelude, with a baseline in `bench/baseline/ghc-9.12.4.csv`. `scripts/check-allocation.py` fails
   when a benchmark allocates more than its baseline or has none, and CI runs it as step 8 of
   DESIGN.md §2.8.
+- The `checked` flag (M0.6): `cabal.project.checked` builds `nesterov-linalg`, `nesterov` and
+  `nesterov-blackbox` with checked indexing and the kernels' assertions, and CI runs every test suite
+  with it as well. `Nesterov.LinAlg.Index` is the one module that indexes without a bounds check, and
+  a lint rule keeps its functions to the kernel namespaces (DESIGN.md §2.6 rule 6, §2.7).

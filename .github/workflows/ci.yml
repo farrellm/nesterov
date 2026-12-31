@@ -79,6 +79,11 @@ jobs:
       - name: Test
         run: cabal test all $CABAL_FLAGS --test-show-details=direct
 
+      # 2, again, with checked indexing and the kernels' assertions (§2.7). Its own
+      # build directory, so that the steps below do not reconfigure the build.
+      - name: Test the checked build
+        run: cabal test all $CABAL_FLAGS --project-file=cabal.project.checked --builddir=dist-checked --test-show-details=direct
+
       # 3
       - name: Doctest
         run: |

@@ -72,11 +72,8 @@
 
 # 6. Unchecked indexing only through Nesterov.LinAlg.Index, which the `checked`
 #    flag switches (§2.7). These are vector 0.13.2's functions that index, slice or
-#    copy without a bounds check, on immutable and mutable vectors. The names are unqualified, so
-#    they cover every flavour of vector and any re-export. The restriction of
-#    Nesterov.LinAlg.Index's own functions to the kernel namespaces comes with
-#    that module (PLAN.md M0.6); its entries are qualified, and hlint adds their
-#    `within` to this one if a name is the same.
+#    copy without a bounds check, on immutable and mutable vectors. The names are
+#    unqualified, so they cover every flavour of vector and any re-export.
 - functions:
     - name: [unsafeIndex, unsafeIndexM, unsafeHead, unsafeHeadM, unsafeLast, unsafeLastM,
              unsafeSlice, unsafeInit, unsafeTail, unsafeTake, unsafeDrop,
@@ -85,3 +82,13 @@
              unsafeRead, unsafeWrite, unsafeModify, unsafeModifyM, unsafeSwap, unsafeExchange,
              unsafeCopy, unsafeMove, unsafeGrow, unsafeGrowFront]
       within: [Nesterov.LinAlg.Index]
+
+    # That module's own functions, for the kernel namespaces only, and its own
+    # test and benchmark. Also unqualified, so that a re-export does not evade
+    # it. A new kernel namespace is added here, with an allowed fixture, in the
+    # PR that creates it.
+    - name: [indexAt, readAt, writeAt, modifyAt]
+      within: [Nesterov.LinAlg.Index, Nesterov.LinAlg.Internal.**,
+               Nesterov.Cone.Internal.**, Nesterov.KKT.Internal.**,
+               Nesterov.Solver.Simplex.Internal.**, Nesterov.Expr.Internal.**,
+               Test.Nesterov.LinAlg.Index, Bench.Nesterov.LinAlg.Index]
