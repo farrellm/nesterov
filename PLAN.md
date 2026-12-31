@@ -6,7 +6,7 @@ updates `DESIGN.md` in the same commit if it changes a decision (§2.9). Section
 to DESIGN.md. Steps are numbered `M<n>.<k>` and are in dependency order within a milestone. A step
 marked *(may split)* is expected to review as two PRs; where to cut is stated.
 
-M0 is under way: M0.1 to M0.3 are done, and M0.4 is next.
+M0 is under way: M0.1 to M0.4 are done, and M0.5 is next.
 
 ## Tracks
 
@@ -112,7 +112,7 @@ Exit: CI green on an empty-but-wired tree (§18).
   check scripts, ormolu), with the cabal store cached on the build plan, as in canopy.
 - `.github/renovate.json`, actions only.
 
-### M0.4 Haddock floor
+### M0.4 Haddock floor (done)
 
 - `scripts/check-haddock.py` and CI step 7.
 

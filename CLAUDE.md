@@ -1,6 +1,6 @@
 # nesterov
 
-An optimization library in Haskell with a convex core. **M0 (infrastructure) is under way (M0.3)**
+An optimization library in Haskell with a convex core. **M0 (infrastructure) is under way (M0.4)**
 ([`PLAN.md`](./PLAN.md)). [`DESIGN.md`](./DESIGN.md) is the architecture and is ahead of the code.
 Where the two disagree, the design is the intent and the code is behind. Conventions are canopy's
 (`../canopy`) on purpose (§2, D11).
@@ -20,7 +20,7 @@ Where the two disagree, the design is the intent and the code is behind. Convent
 | `cabal.project` | Lists the seven packages. |
 | `.ormolu` | ormolu's fixities and re-exports (§2.5). Copied from canopy. Not style config. |
 | `.hlint.yaml`, `lint/` | §2.6's layering rules, their fixtures, and `lint/check-layering.sh`. |
-| `scripts/` | `check-common-stanzas.sh`, `check-licences.sh`. |
+| `scripts/` | `check-common-stanzas.sh`, `check-licences.sh`, `check-haddock.py`. |
 | `.github/` | `workflows/ci.yml` (§2.8), and `renovate.json`, which moves the workflow's actions only. |
 
 ## Rules
@@ -58,6 +58,7 @@ from the root:
 - Doctest, one library at a time (`nesterov-linalg`, `nesterov`, `nesterov-model`,
   `nesterov-blackbox`):
   `cabal repl --with-repl=doctest --repl-options=-Wno-missing-export-lists lib:nesterov`
+- Haddock: `cabal haddock all 2>&1 | python3 scripts/check-haddock.py`
 - Lint: `hlint --ignore-glob='lint/fixtures/**' .`, `lint/check-layering.sh`,
   `scripts/check-common-stanzas.sh` and `scripts/check-licences.sh`
 - Format: `ormolu --mode check $(git ls-files '*.hs')`

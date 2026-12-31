@@ -20,3 +20,5 @@ Written as changes land, not at release (DESIGN.md §2.9).
   `-Werror`, tests, doctests, hlint with the three check scripts, and ormolu) on every pull request
   and on `master`, with the cabal store cached on the build plan. `.github/renovate.json` moves the
   workflow's actions and nothing else.
+- The Haddock floor (M0.4): `scripts/check-haddock.py` fails when any module documents less than 100%
+  of its exports, and CI runs it on `cabal haddock all` as step 7 of DESIGN.md §2.8.
