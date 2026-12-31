@@ -358,7 +358,8 @@ except for the nonconvex `VALUES`, which is `Stopped NotConvex`, and rejects per
 - The `forward`/`backward` interface of §6.5, and `leave` in `Nesterov.Problem.Original`, which
   takes the list of `Inverse`s and runs every `backward` itself.
 - Ruiz equilibration as its first instance (§6.4), in `Nesterov.Scaling` (§2.6 rule 4), with
-  cone-compatible row factors rounded to powers of two; a property that the scaled entries equal `rᵢ dⱼ aᵢⱼ` exactly.
+  cone-compatible row factors rounded to powers of two; a property that the scaled entries equal
+  `rᵢ dⱼ aᵢⱼ` exactly.
 - Property: `backward` of an exact solution is an exact solution.
 - `structure` carried by scaling (`D`'s columns and `c` scaled by the column factors; `D` and `y`
   by the square root of the objective scalar, and `c` by the scalar, which is an even power of two
