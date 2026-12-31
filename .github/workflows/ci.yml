@@ -15,8 +15,8 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# An explicit bash runs with -o pipefail, so a failure inside a pipe fails its
-# step.
+# An explicit bash runs with -o pipefail, so a failing `cabal haddock` fails its
+# step even when check-haddock.py at the end of the pipe exits 0.
 defaults:
   run:
     shell: bash
@@ -30,7 +30,7 @@ env:
 
 jobs:
   build:
-    name: Build, test, doctest
+    name: Build, test, doctest, haddock
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -85,6 +85,10 @@ jobs:
           for lib in nesterov-linalg nesterov nesterov-model nesterov-blackbox; do
             cabal repl $CABAL_FLAGS --with-repl=doctest --repl-options=-Wno-missing-export-lists "lib:$lib"
           done
+
+      # 7
+      - name: Haddock, with a coverage floor
+        run: cabal haddock all $CABAL_FLAGS 2>&1 | python3 scripts/check-haddock.py
 
   lint:
     name: Lint and format
