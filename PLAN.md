@@ -6,7 +6,7 @@ updates `DESIGN.md` in the same commit if it changes a decision (§2.9). Section
 to DESIGN.md. Steps are numbered `M<n>.<k>` and are in dependency order within a milestone. A step
 marked *(may split)* is expected to review as two PRs; where to cut is stated.
 
-Nothing is built yet.
+M0 is under way: M0.1 is done, and M0.2 is next.
 
 ## Tracks
 
@@ -87,7 +87,7 @@ M15 ─┬─> M16 ─┬─> M18 ─┐                 (M16 and M17 each feed 
 
 Exit: CI green on an empty-but-wired tree (§18).
 
-### M0.1 Skeleton
+### M0.1 Skeleton (done)
 
 - `cabal.project` and the seven packages of §2.1, each a library with one stub module, its own
   copy of the root `LICENSE` in `license-files` (`cabal sdist` and `cabal check` refuse a path
@@ -106,7 +106,7 @@ Exit: CI green on an empty-but-wired tree (§18).
 
 ### M0.3 CI
 
-- `.github/workflows/ci.yml`: steps 1–3 and 5–6 of §2.8 (build, test, doctest, hlint and the two
+- `.github/workflows/ci.yml`: steps 1–3 and 5–6 of §2.8 (build, test, doctest, hlint and the three
   check scripts, ormolu), with the cabal store cached on the build plan, as in canopy.
 - `.github/renovate.json`, actions only.
 

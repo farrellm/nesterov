@@ -1,0 +1,66 @@
+cabal-version:      3.14
+name:               nesterov-model
+version:            0.1.0.0
+synopsis:           A typed disciplined-convex-programming language
+description:
+  A modelling language whose convexity rules are checked by the type checker,
+  over the vector spaces of linear (DESIGN.md §12).
+
+license:            BSD-3-Clause
+license-files:      LICENSE
+author:             Matthew Farrell
+maintainer:         farrellm@alum.mit.edu
+category:           Math
+build-type:         Simple
+tested-with:        GHC ==9.12.4
+
+-- DESIGN.md §2.4. CI adds -Werror from the command line. The two common stanzas
+-- are copied into every package; scripts/check-common-stanzas.sh keeps them equal.
+common warnings
+  ghc-options:
+    -Wall -Wcompat -Widentities -Wincomplete-record-updates
+    -Wincomplete-uni-patterns -Wmissing-export-lists -Wpartial-fields
+    -Wredundant-constraints -Wmissing-deriving-strategies -Wunused-type-patterns
+
+common extensions
+  default-extensions:
+    OverloadedRecordDot
+    OverloadedStrings
+    OverloadedLabels
+
+library
+  import:           warnings, extensions
+  exposed-modules:  Nesterov.DCP
+  other-modules:    Paths_nesterov_model
+  autogen-modules:  Paths_nesterov_model
+  hs-source-dirs:   src
+  build-depends:
+    , base ^>=4.21.2.0
+    , nesterov
+    , nesterov-linalg
+    , nesterov-prelude
+
+  mixins:
+    base hiding (Prelude),
+    nesterov-prelude (Nesterov.Prelude as Prelude)
+
+  default-language: GHC2024
+
+test-suite nesterov-model-test
+  import:           warnings, extensions
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test
+  main-is:          Main.hs
+  other-modules:    Test.Nesterov.DCP
+  build-depends:
+    , base ^>=4.21.2.0
+    , nesterov-model
+    , nesterov-prelude
+    , tasty ^>=1.5
+    , tasty-hunit ^>=0.10.2
+
+  mixins:
+    base hiding (Prelude),
+    nesterov-prelude (Nesterov.Prelude as Prelude)
+
+  default-language: GHC2024
