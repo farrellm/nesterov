@@ -6,7 +6,7 @@ updates `DESIGN.md` in the same commit if it changes a decision (§2.9). Section
 to DESIGN.md. Steps are numbered `M<n>.<k>` and are in dependency order within a milestone. A step
 marked *(may split)* is expected to review as two PRs; where to cut is stated.
 
-M0 is under way: M0.1 is done, and M0.2 is next.
+M0 is under way: M0.1 and M0.2 are done, and M0.3 is next.
 
 ## Tracks
 
@@ -98,10 +98,12 @@ Exit: CI green on an empty-but-wired tree (§18).
 - Root `README.md`, `CLAUDE.md`, `CHANGELOG.md`, `LICENSE` (BSD-3-Clause, D12), `.gitignore`,
   `.ormolu`. The README names the solvers the library is modelled on (§22.3 item 5).
 
-### M0.2 Lint and layering
+### M0.2 Lint and layering (done)
 
 - `.hlint.yaml` with the extension arguments, the seven rules of §2.6 (the `modules:` restrictions
-  and the `functions:` restriction of rule 6), and `Control.Lens.**` banned.
+  and the `functions:` restriction of rule 6), and `Control.Lens.**` banned. Rule 6 here confines
+  `vector`'s unchecked functions to `Nesterov.LinAlg.Index`; the restriction of that module's own
+  functions to the kernel namespaces is M0.6's.
 - `lint/fixtures/{reported,allowed}` with at least one case per rule; `lint/check-layering.sh`.
 
 ### M0.3 CI
@@ -355,8 +357,9 @@ except for the nonconvex `VALUES`, which is `Stopped NotConvex`, and rejects per
 
 - The `forward`/`backward` interface of §6.5, and `leave` in `Nesterov.Problem.Original`, which
   takes the list of `Inverse`s and runs every `backward` itself.
-- Ruiz equilibration as its first instance (§6.4), with cone-compatible row factors rounded to
-  powers of two; a property that the scaled entries equal `rᵢ dⱼ aᵢⱼ` exactly.
+- Ruiz equilibration as its first instance (§6.4), in `Nesterov.Scaling` (§2.6 rule 4), with
+  cone-compatible row factors rounded to powers of two; a property that the scaled entries equal
+  `rᵢ dⱼ aᵢⱼ` exactly.
 - Property: `backward` of an exact solution is an exact solution.
 - `structure` carried by scaling (`D`'s columns and `c` scaled by the column factors; `D` and `y`
   by the square root of the objective scalar, and `c` by the scalar, which is an even power of two

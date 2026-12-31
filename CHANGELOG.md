@@ -12,3 +12,7 @@ Written as changes land, not at release (DESIGN.md §2.9).
   through mixins (§2.3), and the common stanzas (§2.4) with `scripts/check-common-stanzas.sh`. Each
   package carries a copy of the root `LICENSE`, and `scripts/check-licences.sh` keeps the copies
   equal; DESIGN.md §2.8 step 5 runs it.
+- Lint and layering (M0.2): `.hlint.yaml` with DESIGN.md §2.6's seven rules, and
+  `lint/check-layering.sh`, which checks them against the fixtures in
+  `lint/fixtures/{reported,allowed}`. A solver namespace the rules do not list yet is reported, not
+  ignored. The scaling modules are named `Nesterov.Scaling.**` (§2.6 rule 4).
