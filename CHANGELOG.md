@@ -16,3 +16,7 @@ Written as changes land, not at release (DESIGN.md §2.9).
   `lint/check-layering.sh`, which checks them against the fixtures in
   `lint/fixtures/{reported,allowed}`. A solver namespace the rules do not list yet is reported, not
   ignored. The scaling modules are named `Nesterov.Scaling.**` (§2.6 rule 4).
+- CI (M0.3): `.github/workflows/ci.yml` runs steps 1–3, 5 and 6 of DESIGN.md §2.8 (build with
+  `-Werror`, tests, doctests, hlint with the three check scripts, and ormolu) on every pull request
+  and on `master`, with the cabal store cached on the build plan. `.github/renovate.json` moves the
+  workflow's actions and nothing else.
