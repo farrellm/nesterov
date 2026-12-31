@@ -1,6 +1,6 @@
 # nesterov
 
-An optimization library in Haskell with a convex core. **M0 (infrastructure) is under way (M0.5)**
+An optimization library in Haskell with a convex core. **M0 (infrastructure) is under way (M0.6)**
 ([`PLAN.md`](./PLAN.md)). [`DESIGN.md`](./DESIGN.md) is the architecture and is ahead of the code.
 Where the two disagree, the design is the intent and the code is behind. Conventions are canopy's
 (`../canopy`) on purpose (§2, D11).
@@ -18,6 +18,7 @@ Where the two disagree, the design is the intent and the code is behind. Convent
 | Path | What it is |
 | :--- | :--- |
 | `cabal.project` | Lists the seven packages. |
+| `cabal.project.checked` | The checked build (§2.7): checked indexing, and the kernels' assertions. |
 | `.ormolu` | ormolu's fixities and re-exports (§2.5). Copied from canopy. Not style config. |
 | `.hlint.yaml`, `lint/` | §2.6's layering rules, their fixtures, and `lint/check-layering.sh`. |
 | `scripts/` | `check-common-stanzas.sh`, `check-licences.sh`, `check-haddock.py`, `check-allocation.py`. |
@@ -54,7 +55,8 @@ GHC 9.12.4, cabal 3.16.1.0, ormolu 0.8.0.2, hlint 3.10 and doctest 0.25.0 (§2.2
 from the root:
 
 - Build: `cabal build all --enable-tests --enable-benchmarks --ghc-options=-Werror`
-- Test: `cabal test all`
+- Test: `cabal test all`, then the checked build, which has its own build directory:
+  `cabal test all --project-file=cabal.project.checked --builddir=dist-checked`
 - Doctest, one library at a time (`nesterov-linalg`, `nesterov`, `nesterov-model`,
   `nesterov-blackbox`):
   `cabal repl --with-repl=doctest --repl-options=-Wno-missing-export-lists lib:nesterov`

@@ -1,2 +1,4 @@
 Name,Mean (ps),2*Stdev (ps),Allocated,Copied,Peak Memory
 All.nesterov-linalg.render the components,77153,7664,264,0,6291456
+All.nesterov-linalg.Index.sum 10000 by indexAt,12842519,710280,16,0,6291456
+"All.nesterov-linalg.Index.prefix sums of 10000 by readAt, writeAt and modifyAt",33999862,2145764,80048,2,10485760

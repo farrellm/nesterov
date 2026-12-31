@@ -1,0 +1,14 @@
+-- DESIGN.md §2.7: the checked build. Unchecked indexing is replaced by checked
+-- indexing, and the kernels' assertions are on. A project file and not -f,
+-- because -f does not reach every package. Give it its own build directory:
+--   cabal test all --project-file=cabal.project.checked --builddir=dist-checked
+import: cabal.project
+
+constraints:
+  nesterov-linalg +checked,
+  nesterov +checked,
+  nesterov-blackbox +checked
+
+-- A test fails if the constraint above does not reach nesterov-linalg.
+package nesterov-linalg
+  test-options: --expect-checked

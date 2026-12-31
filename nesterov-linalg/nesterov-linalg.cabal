@@ -28,18 +28,28 @@ common extensions
     OverloadedStrings
     OverloadedLabels
 
+-- DESIGN.md §2.7. Set in all three packages that have it by cabal.project.checked.
+flag checked
+  description: Check every index, and turn on the kernels' assertions
+  default:     False
+  manual:      True
+
 library
   import:           warnings, extensions
 
   -- DESIGN.md §2.4, D6: a kernel must be fast without a project-level flag.
   ghc-options:      -O2
-  exposed-modules:  Nesterov.LinAlg
+  exposed-modules:
+    Nesterov.LinAlg
+    Nesterov.LinAlg.Index
+
   other-modules:    Paths_nesterov_linalg
   autogen-modules:  Paths_nesterov_linalg
   hs-source-dirs:   src
   build-depends:
     , base ^>=4.21.2.0
     , nesterov-prelude
+    , vector ^>=0.13.2
 
   mixins:
     base hiding (Prelude),
@@ -47,18 +57,31 @@ library
 
   default-language: GHC2024
 
+  -- Each directory holds one version of Nesterov.LinAlg.Index. -O2 ignores
+  -- assertions.
+  if flag(checked)
+    hs-source-dirs: src-checked
+    ghc-options:    -fno-ignore-asserts
+
+  else
+    hs-source-dirs: src-unchecked
+
 test-suite nesterov-linalg-test
   import:           warnings, extensions
   type:             exitcode-stdio-1.0
   hs-source-dirs:   test
   main-is:          Main.hs
-  other-modules:    Test.Nesterov.LinAlg
+  other-modules:
+    Test.Nesterov.LinAlg
+    Test.Nesterov.LinAlg.Index
+
   build-depends:
     , base ^>=4.21.2.0
     , nesterov-linalg
     , nesterov-prelude
     , tasty ^>=1.5
     , tasty-hunit ^>=0.10.2
+    , vector
 
   mixins:
     base hiding (Prelude),
@@ -72,13 +95,17 @@ benchmark nesterov-linalg-micro
   type:             exitcode-stdio-1.0
   hs-source-dirs:   bench
   main-is:          Main.hs
-  other-modules:    Bench.Nesterov.LinAlg
+  other-modules:
+    Bench.Nesterov.LinAlg
+    Bench.Nesterov.LinAlg.Index
+
   ghc-options:      -O2 -with-rtsopts=-T
   build-depends:
     , base ^>=4.21.2.0
     , nesterov-linalg
     , nesterov-prelude
     , tasty-bench ^>=0.5.1
+    , vector
 
   mixins:
     base hiding (Prelude),
