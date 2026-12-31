@@ -387,8 +387,9 @@ By module name, across packages:
 6. `ormolu --mode check $(git ls-files '*.hs')`
 7. `cabal haddock` with the coverage floor
 8. The allocation gate: each `tasty-bench` suite's CSV against its committed baseline, through
-   `scripts/check-allocation.py` (canopy's). Allocation is machine-independent; time is reported,
-   not gated.
+   `scripts/check-allocation.py` (canopy's, with a slack that grows with the benchmark's time instead
+   of a fixed one, which would hide a kernel that starts to allocate). A benchmark without a baseline
+   row fails. Allocation is machine-independent; time is reported, not gated.
 9. `scripts/check-notices.py`: every file whose header names an upstream source has a row in
    `THIRD-PARTY-NOTICES.md`, and every row a file (§22.3).
 10. The regression corpus: the small problems under `nesterov/test/corpus/` must reach their
@@ -3502,8 +3503,10 @@ nonconvex continuous and mixed-integer sets of §14.12.
 
 ### 17.3 Method
 
-- **Micro:** `tasty-bench` suites per package (`Bench.*`, `-O2 -with-rtsopts=-T`), with baselines
-  in `<package>/bench/baseline/ghc-<version>.csv`, regenerated only on purpose.
+- **Micro:** a `tasty-bench` suite in each library package except the prelude, which has no code of
+  its own (`Bench.*`, `-O2 -with-rtsopts=-T`), with baselines in
+  `<package>/bench/baseline/ghc-<version>.csv`, regenerated only on purpose. A suite is named
+  `<package>-micro`, because `nesterov-bench` is a package.
 - **Macro:** `nesterov-bench run` takes a set, a solver and settings, and writes one JSON object per
   run: problem, solver, version, settings, outcome kind, the verifier's measures, iterations, set-up
   and solve time, set-backs and fallbacks.

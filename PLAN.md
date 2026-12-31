@@ -6,7 +6,7 @@ updates `DESIGN.md` in the same commit if it changes a decision (§2.9). Section
 to DESIGN.md. Steps are numbered `M<n>.<k>` and are in dependency order within a milestone. A step
 marked *(may split)* is expected to review as two PRs; where to cut is stated.
 
-M0 is under way: M0.1 to M0.4 are done, and M0.5 is next.
+M0 is under way: M0.1 to M0.5 are done, and M0.6 is next.
 
 ## Tracks
 
@@ -116,11 +116,12 @@ Exit: CI green on an empty-but-wired tree (§18).
 
 - `scripts/check-haddock.py` and CI step 7.
 
-### M0.5 Benchmark scaffolding and the allocation gate
+### M0.5 Benchmark scaffolding and the allocation gate (done)
 
-- A `tasty-bench` suite per library package with one trivial benchmark, `Bench.*` modules,
+- A `tasty-bench` suite, `<package>-micro`, per library package except the prelude (DESIGN §17.3),
+  with one trivial benchmark, `Bench.*` modules,
   `-O2 -with-rtsopts=-T`; `bench/baseline/ghc-9.12.4.csv` per package.
-- `scripts/check-allocation.py` and CI step 8.
+- `scripts/check-allocation.py` and CI step 8. A benchmark that is not in its baseline fails.
 
 ### M0.6 The `checked` flag
 

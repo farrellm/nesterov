@@ -1,6 +1,6 @@
 # nesterov
 
-An optimization library in Haskell with a convex core. **M0 (infrastructure) is under way (M0.4)**
+An optimization library in Haskell with a convex core. **M0 (infrastructure) is under way (M0.5)**
 ([`PLAN.md`](./PLAN.md)). [`DESIGN.md`](./DESIGN.md) is the architecture and is ahead of the code.
 Where the two disagree, the design is the intent and the code is behind. Conventions are canopy's
 (`../canopy`) on purpose (§2, D11).
@@ -20,7 +20,7 @@ Where the two disagree, the design is the intent and the code is behind. Convent
 | `cabal.project` | Lists the seven packages. |
 | `.ormolu` | ormolu's fixities and re-exports (§2.5). Copied from canopy. Not style config. |
 | `.hlint.yaml`, `lint/` | §2.6's layering rules, their fixtures, and `lint/check-layering.sh`. |
-| `scripts/` | `check-common-stanzas.sh`, `check-licences.sh`, `check-haddock.py`. |
+| `scripts/` | `check-common-stanzas.sh`, `check-licences.sh`, `check-haddock.py`, `check-allocation.py`. |
 | `.github/` | `workflows/ci.yml` (§2.8), and `renovate.json`, which moves the workflow's actions only. |
 
 ## Rules
@@ -59,6 +59,11 @@ from the root:
   `nesterov-blackbox`):
   `cabal repl --with-repl=doctest --repl-options=-Wno-missing-export-lists lib:nesterov`
 - Haddock: `cabal haddock all 2>&1 | python3 scripts/check-haddock.py`
+- Allocation gate, one package at a time (the five with a `bench/`), here `nesterov-linalg`:
+  `cabal bench nesterov-linalg-micro --enable-tests --enable-benchmarks --ghc-options=-Werror --benchmark-options="--hide-progress --csv /tmp/out.csv"`,
+  then `python3 scripts/check-allocation.py nesterov-linalg/bench/baseline/ghc-9.12.4.csv /tmp/out.csv`.
+  A new benchmark needs a baseline row. Regenerate a baseline (copy the CSV over it) only on purpose,
+  in a commit that says why.
 - Lint: `hlint --ignore-glob='lint/fixtures/**' .`, `lint/check-layering.sh`,
   `scripts/check-common-stanzas.sh` and `scripts/check-licences.sh`
 - Format: `ormolu --mode check $(git ls-files '*.hs')`
