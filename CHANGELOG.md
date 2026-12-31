@@ -22,3 +22,7 @@ Written as changes land, not at release (DESIGN.md §2.9).
   workflow's actions and nothing else.
 - The Haddock floor (M0.4): `scripts/check-haddock.py` fails when any module documents less than 100%
   of its exports, and CI runs it on `cabal haddock all` as step 7 of DESIGN.md §2.8.
+- The allocation gate (M0.5): a `tasty-bench` suite, `<package>-micro`, in each library package except
+  the prelude, with a baseline in `bench/baseline/ghc-9.12.4.csv`. `scripts/check-allocation.py` fails
+  when a benchmark allocates more than its baseline or has none, and CI runs it as step 8 of
+  DESIGN.md §2.8.

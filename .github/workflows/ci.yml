@@ -90,6 +90,17 @@ jobs:
       - name: Haddock, with a coverage floor
         run: cabal haddock all $CABAL_FLAGS 2>&1 | python3 scripts/check-haddock.py
 
+      # 8: --hide-progress, because tasty's progress display allocates on its own
+      # thread while a benchmark runs, and the runtime counts that as the
+      # benchmark's. A suite is <package>-micro (§17.3).
+      - name: Benchmark allocation gate
+        run: |
+          for dir in */bench; do
+            pkg=$(dirname "$dir")
+            cabal bench "$pkg-micro" $CABAL_FLAGS --benchmark-options="--hide-progress --csv $RUNNER_TEMP/$pkg.csv"
+            python3 scripts/check-allocation.py "$dir/baseline/ghc-$GHC_VERSION.csv" "$RUNNER_TEMP/$pkg.csv"
+          done
+
   lint:
     name: Lint and format
     runs-on: ubuntu-latest

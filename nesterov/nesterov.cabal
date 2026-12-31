@@ -66,3 +66,23 @@ test-suite nesterov-test
     nesterov-prelude (Nesterov.Prelude as Prelude)
 
   default-language: GHC2024
+
+-- DESIGN.md §17.3. -T gives tasty-bench the allocation that CI gates.
+benchmark nesterov-micro
+  import:           warnings, extensions
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   bench
+  main-is:          Main.hs
+  other-modules:    Bench.Nesterov
+  ghc-options:      -O2 -with-rtsopts=-T
+  build-depends:
+    , base ^>=4.21.2.0
+    , nesterov
+    , nesterov-prelude
+    , tasty-bench ^>=0.5.1
+
+  mixins:
+    base hiding (Prelude),
+    nesterov-prelude (Nesterov.Prelude as Prelude)
+
+  default-language: GHC2024
