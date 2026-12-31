@@ -1,0 +1,87 @@
+# DESIGN.md §2.5–§2.6.
+
+# hlint does not read cabal's default-extensions. Without these it parses
+# r.field as composition and #label as a syntax error.
+- arguments: [-XGHC2024, -XOverloadedRecordDot, -XOverloadedStrings, -XOverloadedLabels]
+
+# §2.6's layering, enforced; the numbers are its rules. `within` is an
+# allow-list, lists union across rules naming the same module, `Foo.*` is one
+# component and `Foo.**` is `Foo` and all descendants, and bare `Foo` does not
+# match `Foo.Bar`. The rules are by module name, so they span packages; `Main`
+# is not trusted with anything, because every package's Main is the same name.
+# hlint has no deny-list, so "everywhere except" is spelled out as the subtrees
+# expected to need the module, and one that turns out to need it is added in the
+# PR that needs it, unless §2.6 forbids it. lint/fixtures/ checks each rule
+# (lint/check-layering.sh).
+- modules:
+    # 1. The kernels' internals are private to nesterov-linalg, and its tests.
+    - name: Nesterov.LinAlg.Internal.**
+      within: [Nesterov.LinAlg.**, Test.Nesterov.LinAlg.**]
+
+    # 2. Solvers do not see the original space. Never add Nesterov.Solver.** to
+    #    these three lists, nor the machinery solvers share (Nesterov.Cone.**,
+    #    Nesterov.KKT.**, Nesterov.Simple.**). Nor Nesterov.Verify to the second,
+    #    by rule 4.
+    - name: Nesterov.Problem.Original
+      within: [Nesterov, Nesterov.Problem.**, Nesterov.Analyze.**, Nesterov.Verify,
+               Nesterov.Expr.**, Nesterov.Frontend.**, Nesterov.Mixed.**,
+               Nesterov.Global.**, Nesterov.Sequential.**, Nesterov.DCP.**,
+               Nesterov.Model.**, Nesterov.IO.**, Nesterov.Bench.**, Test.**, Bench.**]
+    - name: Nesterov.Presolve.**
+      within: [Nesterov, Nesterov.Presolve.**, Nesterov.Frontend.**, Nesterov.Mixed.**,
+               Nesterov.Global.**, Nesterov.Bench.**, Test.**, Bench.**]
+    - name: Nesterov.Frontend.**
+      within: [Nesterov, Nesterov.Frontend.**, Nesterov.Sequential.**, Nesterov.DCP.**,
+               Nesterov.Model.**, Nesterov.Bench.**, Test.**, Bench.**]
+
+    # 3. Solvers do not see each other. The first rule says who may drive any
+    #    solver. It does not let a solver import itself, so a solver namespace
+    #    without a line in the list below is reported at its first import of its
+    #    own submodule: add the line then. Nesterov.Solver.NLP.** is in the
+    #    first list (SQP and Levenberg–Marquardt drive other solvers), so it
+    #    needs no line of its own.
+    - name: Nesterov.Solver.**
+      within: [Nesterov.Frontend.**, Nesterov.Mixed.**, Nesterov.Global.**,
+               Nesterov.Sequential.**, Nesterov.BlackBox.**, Nesterov.Solver.NLP.**,
+               Test.**, Bench.**]
+    - {name: Nesterov.Solver.ActiveSet.**, within: [Nesterov.Solver.ActiveSet.**]}
+    - {name: Nesterov.Solver.LeastSquares.**, within: [Nesterov.Solver.LeastSquares.**]}
+    - {name: Nesterov.Solver.Network.**, within: [Nesterov.Solver.Network.**]}
+    - {name: Nesterov.Solver.Simplex.**, within: [Nesterov.Solver.Simplex.**]}
+    - {name: Nesterov.Solver.Smooth.**, within: [Nesterov.Solver.Smooth.**]}
+    #    What solvers share, open to all of them.
+    - {name: Nesterov.Solver.Common.**, within: [Nesterov.Solver.**]}
+
+    # 4. The verifier is independent of what it checks: Nesterov.Verify is in no
+    #    list for a solver (rule 3), presolve (rule 2) or scaling module.
+    - name: Nesterov.Scaling.**
+      within: [Nesterov, Nesterov.Scaling.**, Nesterov.Frontend.**, Nesterov.Mixed.**,
+               Nesterov.Global.**, Nesterov.Bench.**, Test.**, Bench.**]
+    #    Only the verifier builds an outcome; Nesterov.Outcome defines the
+    #    read-only synonyms. Tests are left out on purpose (§15.2).
+    - name: Nesterov.Outcome.Internal
+      within: [Nesterov.Verify, Nesterov.Outcome]
+
+    # 5. The typed expressions' unchecked constructors.
+    - name: Nesterov.DCP.Internal.**
+      within: [Nesterov.DCP.**]
+
+    # 7. The house uses optics (§2.7).
+    - name: Control.Lens.**
+      within: []
+
+# 6. Unchecked indexing only through Nesterov.LinAlg.Index, which the `checked`
+#    flag switches (§2.7). These are vector 0.13.2's functions that index, slice or
+#    copy without a bounds check, on immutable and mutable vectors. The names are unqualified, so
+#    they cover every flavour of vector and any re-export. The restriction of
+#    Nesterov.LinAlg.Index's own functions to the kernel namespaces comes with
+#    that module (PLAN.md M0.6); its entries are qualified, and hlint adds their
+#    `within` to this one if a name is the same.
+- functions:
+    - name: [unsafeIndex, unsafeIndexM, unsafeHead, unsafeHeadM, unsafeLast, unsafeLastM,
+             unsafeSlice, unsafeInit, unsafeTail, unsafeTake, unsafeDrop,
+             unsafeUpd, unsafeUpdate, unsafeUpdate_,
+             unsafeAccum, unsafeAccumulate, unsafeAccumulate_, unsafeBackpermute,
+             unsafeRead, unsafeWrite, unsafeModify, unsafeModifyM, unsafeSwap, unsafeExchange,
+             unsafeCopy, unsafeMove, unsafeGrow, unsafeGrowFront]
+      within: [Nesterov.LinAlg.Index]

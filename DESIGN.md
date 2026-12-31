@@ -292,7 +292,8 @@ ormolu (never `--no-cabal`) and hlint, both checked in CI. `.hlint.yaml` passes 
 as `arguments`, since hlint does not read cabal files. Layering is an hlint `modules:` restriction
 with fixtures in `lint/fixtures/{reported,allowed}` and `lint/check-layering.sh`, copied from canopy
 with its traps (`within` is an allow-list, lists union across rules, `Foo.**` not `Foo.*`, and
-`Main` is trusted with nothing).
+`Main` is trusted with nothing). An allow-list fails closed: a module outside it is reported until
+the PR that needs the import adds it.
 
 ### 2.6 Layering, enforced
 
@@ -321,14 +322,15 @@ By module name, across packages:
    `Nesterov.Solver.LeastSquares.**`, because nonnegative least squares solves its passive-set
    subproblems through §10.3.
    The local nonlinear solvers are `Nesterov.Solver.NLP.**`, so rules 2 and 3 apply to them
-   unchanged.
+   unchanged. A new solver namespace adds its own line to `.hlint.yaml`; until it does, its imports
+   of its own submodules are reported.
 4. **`Nesterov.Verify` imports no solver, presolve or scaling module.** It is independent of what it
-   checks. `Nesterov.Outcome.Internal`, which holds the outcome types' data constructors (§15.2), is
-   imported only by `Nesterov.Verify`, which builds outcomes, and by `Nesterov.Outcome`, which
-   defines the read-only pattern synonyms over those constructors; a pattern synonym can be defined
-   only where the constructors are in scope. `Nesterov.Outcome` exports the synonyms and no
-   constructor, and a should-not-compile fixture checks that nothing imported from it builds an
-   outcome.
+   checks. The scaling modules (§6.4) are `Nesterov.Scaling.**`. `Nesterov.Outcome.Internal`, which
+   holds the outcome types' data constructors (§15.2), is imported only by `Nesterov.Verify`, which
+   builds outcomes, and by `Nesterov.Outcome`, which defines the read-only pattern synonyms over
+   those constructors; a pattern synonym can be defined only where the constructors are in scope.
+   `Nesterov.Outcome` exports the synonyms and no constructor, and a should-not-compile fixture
+   checks that nothing imported from it builds an outcome.
 5. **`Nesterov.DCP.Internal.**` is private to `Nesterov.DCP.**`.** It holds the unchecked
    constructors of the typed expressions, which are the modelling language's trusted kernel
    (§12.2). The untyped term they wrap is `Nesterov.Expr` in `nesterov`, with its value-level
