@@ -1,0 +1,59 @@
+cabal-version:      3.14
+name:               nesterov-prelude
+version:            0.1.0.0
+synopsis:           The prelude every nesterov package builds against
+description:
+  relude, re-exported whole, for every other package to use in place of base's
+  Prelude through cabal mixins (DESIGN.md §2.3).
+
+license:            BSD-3-Clause
+license-files:      LICENSE
+author:             Matthew Farrell
+maintainer:         farrellm@alum.mit.edu
+category:           Prelude
+build-type:         Simple
+tested-with:        GHC ==9.12.4
+
+-- DESIGN.md §2.4. CI adds -Werror from the command line. The two common stanzas
+-- are copied into every package; scripts/check-common-stanzas.sh keeps them equal.
+common warnings
+  ghc-options:
+    -Wall -Wcompat -Widentities -Wincomplete-record-updates
+    -Wincomplete-uni-patterns -Wmissing-export-lists -Wpartial-fields
+    -Wredundant-constraints -Wmissing-deriving-strategies -Wunused-type-patterns
+
+common extensions
+  default-extensions:
+    OverloadedRecordDot
+    OverloadedStrings
+    OverloadedLabels
+
+-- DESIGN.md §2.3.
+library
+  import:           warnings, extensions
+  exposed-modules:  Nesterov.Prelude
+  hs-source-dirs:   src
+  build-depends:    relude ^>=1.2.2
+  mixins:
+    relude (Relude as Prelude),
+    relude
+
+  default-language: GHC2024
+
+test-suite nesterov-prelude-test
+  import:           warnings, extensions
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test
+  main-is:          Main.hs
+  other-modules:    Test.Nesterov.Prelude
+  build-depends:
+    , base ^>=4.21.2.0
+    , nesterov-prelude
+    , tasty ^>=1.5
+    , tasty-hunit ^>=0.10.2
+
+  mixins:
+    base hiding (Prelude),
+    nesterov-prelude (Nesterov.Prelude as Prelude)
+
+  default-language: GHC2024

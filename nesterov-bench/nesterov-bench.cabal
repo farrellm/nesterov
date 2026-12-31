@@ -1,0 +1,69 @@
+cabal-version:      3.14
+name:               nesterov-bench
+version:            0.1.0.0
+synopsis:           The benchmark harness for nesterov
+description:
+  Runs the solvers over the benchmark sets and reports on them (DESIGN.md §17).
+  Not published.
+
+license:            BSD-3-Clause
+license-files:      LICENSE
+author:             Matthew Farrell
+maintainer:         farrellm@alum.mit.edu
+category:           Math
+build-type:         Simple
+tested-with:        GHC ==9.12.4
+
+-- DESIGN.md §2.4. CI adds -Werror from the command line. The two common stanzas
+-- are copied into every package; scripts/check-common-stanzas.sh keeps them equal.
+common warnings
+  ghc-options:
+    -Wall -Wcompat -Widentities -Wincomplete-record-updates
+    -Wincomplete-uni-patterns -Wmissing-export-lists -Wpartial-fields
+    -Wredundant-constraints -Wmissing-deriving-strategies -Wunused-type-patterns
+
+common extensions
+  default-extensions:
+    OverloadedRecordDot
+    OverloadedStrings
+    OverloadedLabels
+
+library
+  import:           warnings, extensions
+  exposed-modules:  Nesterov.Bench
+  other-modules:    Paths_nesterov_bench
+  autogen-modules:  Paths_nesterov_bench
+  hs-source-dirs:   src
+  build-depends:
+    , base ^>=4.21.2.0
+    , nesterov
+    , nesterov-blackbox
+    , nesterov-io
+    , nesterov-linalg
+    , nesterov-model
+    , nesterov-prelude
+
+  mixins:
+    base hiding (Prelude),
+    nesterov-prelude (Nesterov.Prelude as Prelude)
+
+  default-language: GHC2024
+
+test-suite nesterov-bench-test
+  import:           warnings, extensions
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test
+  main-is:          Main.hs
+  other-modules:    Test.Nesterov.Bench
+  build-depends:
+    , base ^>=4.21.2.0
+    , nesterov-bench
+    , nesterov-prelude
+    , tasty ^>=1.5
+    , tasty-hunit ^>=0.10.2
+
+  mixins:
+    base hiding (Prelude),
+    nesterov-prelude (Nesterov.Prelude as Prelude)
+
+  default-language: GHC2024

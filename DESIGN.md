@@ -10,10 +10,10 @@ Bayesian optimization among them. The goals, in order, are **robustness** and **
 result claims more than its method can prove (D19).
 
 This document is the architecture: what to build, in what order, with which boundaries, and how each
-piece is tested. There is no code yet. When code exists and the two disagree, this document is the
-intent and the code is behind. [`PLAN.md`](./PLAN.md) breaks the milestones of §18 into single pull
-requests. The repository conventions are canopy's (`../canopy`), which are cassini's, on purpose, so
-that this project does not re-argue them (§2).
+piece is tested. The code is behind it: where the two disagree, this document is the intent.
+[`PLAN.md`](./PLAN.md) breaks the milestones of §18 into single pull requests. The repository
+conventions are canopy's (`../canopy`), which are cassini's, on purpose, so that this project does
+not re-argue them (§2).
 
 The library is named for Yurii Nesterov, whose work runs through most of it: the theory of
 self-concordant barriers, the Nesterov–Todd scaling, and accelerated gradient methods (§9.2). The
@@ -380,7 +380,8 @@ By module name, across packages:
 2. `cabal test all` for every suite, then again with `--project-file=cabal.project.checked` (§2.7)
 3. doctests for `nesterov-linalg`, `nesterov`, `nesterov-model` and `nesterov-blackbox`
 4. The should-not-compile fixtures of the modelling language (`scripts/check-dcp-rejects.sh`, §16.5)
-5. `hlint`, `lint/check-layering.sh`, `scripts/check-common-stanzas.sh`
+5. `hlint`, `lint/check-layering.sh`, `scripts/check-common-stanzas.sh`, and
+   `scripts/check-licences.sh`: each package's `LICENSE` equals the root's
 6. `ormolu --mode check $(git ls-files '*.hs')`
 7. `cabal haddock` with the coverage floor
 8. The allocation gate: each `tasty-bench` suite's CSV against its committed baseline, through

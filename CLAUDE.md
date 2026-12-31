@@ -1,0 +1,54 @@
+# nesterov
+
+An optimization library in Haskell with a convex core. **M0 (infrastructure) is under way (M0.1)**
+([`PLAN.md`](./PLAN.md)). [`DESIGN.md`](./DESIGN.md) is the architecture and is ahead of the code.
+Where the two disagree, the design is the intent and the code is behind. Conventions are canopy's
+(`../canopy`) on purpose (§2, D11).
+
+| Package | What it is |
+| :--- | :--- |
+| [`nesterov-prelude/`](./nesterov-prelude/CLAUDE.md) | `Nesterov.Prelude`: relude through mixins (§2.3). |
+| [`nesterov-linalg/`](./nesterov-linalg/CLAUDE.md) | `Nesterov.LinAlg.*`: the kernels (§4). |
+| [`nesterov/`](./nesterov/CLAUDE.md) | `Nesterov.*`: problem forms, robustness layer, solvers, front end (§5–§11, §13, §14). |
+| [`nesterov-model/`](./nesterov-model/CLAUDE.md) | `Nesterov.DCP.*`, `Nesterov.Model.Nonlinear.*`: the modelling language (§12, §14.11). |
+| [`nesterov-io/`](./nesterov-io/CLAUDE.md) | `Nesterov.IO.*`: file formats (§13.8, §14.12). |
+| [`nesterov-blackbox/`](./nesterov-blackbox/CLAUDE.md) | `Nesterov.BlackBox.*`: ask/tell methods (§14.9). |
+| [`nesterov-bench/`](./nesterov-bench/CLAUDE.md) | The benchmark harness (§17). Not published. |
+
+| Path | What it is |
+| :--- | :--- |
+| `cabal.project` | Lists the seven packages. |
+| `.ormolu` | ormolu's fixities and re-exports (§2.5). Copied from canopy. Not style config. |
+| `scripts/` | `check-common-stanzas.sh`, `check-licences.sh`. |
+
+## Rules
+
+1. **A decision that changes changes `DESIGN.md` in the same commit** (§2.9). D-numbers and section
+   numbers are cited from elsewhere, so keep them stable. A deferred decision whose trigger fires
+   gets an answer, not a deletion.
+2. **One `PLAN.md` step is one pull request**, and it meets `PLAN.md`'s "Every PR" list.
+3. **House style is §2.3–§2.7, so it is not re-litigated.** In short:
+   - relude through the `nesterov-prelude` mixins
+   - pure functions and `ST`; no effect system (D7)
+   - `optics`, never `lens`: record dot to read, labels to update
+   - explicit export lists
+   - no partial functions, no `unsafePerformIO`, and no `error` for a condition data can cause
+   - Haddock on every export
+4. **The common stanzas are copied into every `.cabal`.** Change all seven together. Any extension
+   beyond the three in the stanza is declared per module.
+5. **Each package's `LICENSE` is a copy of the root's, not a symlink.** Change all eight together.
+6. **An external dependency enters a `.cabal` with the first module that imports it.** §2.1's table
+   says which ones a package may have.
+7. **A test suite's tests live in `Test.*` modules**, not in its `Main`.
+8. **Ormolu reads `default-extensions` from each package's `.cabal`. Never pass `--no-cabal`.**
+9. **Nothing is taken from GPL-licensed source** (§22.3), and a port carries its upstream's header.
+
+## Toolchain and commands
+
+GHC 9.12.4, cabal 3.16.1.0, ormolu 0.8.0.2, hlint 3.10 and doctest 0.25.0 (§2.2). Everything runs
+from the root:
+
+- Build: `cabal build all --enable-tests --enable-benchmarks --ghc-options=-Werror`
+- Test: `cabal test all`
+- Lint: `scripts/check-common-stanzas.sh` and `scripts/check-licences.sh`
+- Format: `ormolu --mode check $(git ls-files '*.hs')`

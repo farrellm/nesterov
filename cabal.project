@@ -1,0 +1,9 @@
+-- DESIGN.md §2.1: seven packages, each in a directory of its own name.
+packages:
+  nesterov-prelude
+  nesterov-linalg
+  nesterov
+  nesterov-model
+  nesterov-io
+  nesterov-blackbox
+  nesterov-bench
