@@ -30,3 +30,6 @@ Written as changes land, not at release (DESIGN.md §2.9).
   `nesterov-blackbox` with checked indexing and the kernels' assertions, and CI runs every test suite
   with it as well. `Nesterov.LinAlg.Index` is the one module that indexes without a bounds check, and
   a lint rule keeps its functions to the kernel namespaces (DESIGN.md §2.6 rule 6, §2.7).
+- Notices (M0.7): `THIRD-PARTY-NOTICES.md` holds the policy on ported code, the form of a port's
+  header, and a table of ported files, which is empty. `scripts/check-notices.py` fails when a header,
+  its row or its licence text is missing or they disagree, and CI runs it as step 9 of DESIGN.md §2.8.

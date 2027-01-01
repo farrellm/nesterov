@@ -1,6 +1,6 @@
 # nesterov
 
-An optimization library in Haskell with a convex core. **M0 (infrastructure) is under way (M0.6)**
+An optimization library in Haskell with a convex core. **M0 (infrastructure) is under way (M0.7)**
 ([`PLAN.md`](./PLAN.md)). [`DESIGN.md`](./DESIGN.md) is the architecture and is ahead of the code.
 Where the two disagree, the design is the intent and the code is behind. Conventions are canopy's
 (`../canopy`) on purpose (§2, D11).
@@ -21,7 +21,8 @@ Where the two disagree, the design is the intent and the code is behind. Convent
 | `cabal.project.checked` | The checked build (§2.7): checked indexing, and the kernels' assertions. |
 | `.ormolu` | ormolu's fixities and re-exports (§2.5). Copied from canopy. Not style config. |
 | `.hlint.yaml`, `lint/` | §2.6's layering rules, their fixtures, and `lint/check-layering.sh`. |
-| `scripts/` | `check-common-stanzas.sh`, `check-licences.sh`, `check-haddock.py`, `check-allocation.py`. |
+| `scripts/` | `check-common-stanzas.sh`, `check-licences.sh`, `check-haddock.py`, `check-allocation.py`, `check-notices.py`. |
+| `THIRD-PARTY-NOTICES.md` | Every ported file and its upstream's licence, and the form of a port's header (§22.3). |
 | `.github/` | `workflows/ci.yml` (§2.8), and `renovate.json`, which moves the workflow's actions only. |
 
 ## Rules
@@ -44,7 +45,8 @@ Where the two disagree, the design is the intent and the code is behind. Convent
    says which ones a package may have.
 7. **A test suite's tests live in `Test.*` modules**, not in its `Main`.
 8. **Ormolu reads `default-extensions` from each package's `.cabal`. Never pass `--no-cabal`.**
-9. **Nothing is taken from GPL-licensed source** (§22.3), and a port carries its upstream's header.
+9. **Nothing is taken from GPL-licensed source** (§22.3), and a port carries its upstream's
+   header and a row in `THIRD-PARTY-NOTICES.md`, which shows the form of both.
 10. **Layering is a lint rule, by module name, across packages** (§2.6). `.hlint.yaml`'s lists are
     allow-lists: a new solver namespace adds its own line, a new kernel namespace is added to rule 6,
     and a new rule comes with a `reported` and an `allowed` fixture.
@@ -67,5 +69,6 @@ from the root:
   A new benchmark needs a baseline row. Regenerate a baseline (copy the CSV over it) only on purpose,
   in a commit that says why.
 - Lint: `hlint --ignore-glob='lint/fixtures/**' .`, `lint/check-layering.sh`,
-  `scripts/check-common-stanzas.sh` and `scripts/check-licences.sh`
+  `scripts/check-common-stanzas.sh`, `scripts/check-licences.sh` and
+  `python3 scripts/check-notices.py`
 - Format: `ormolu --mode check $(git ls-files '*.hs')`
