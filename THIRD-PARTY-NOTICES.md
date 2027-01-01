@@ -13,7 +13,8 @@ This is the part of `DESIGN.md` §22.3 that concerns ported code.
 - Nothing is taken from GPL-licensed source.
 - A port says so in a header comment, in the form below: the upstream's name, URL, version or
   commit, licence (an SPDX identifier) and copyright line, and what was changed. The block ends at
-  the first blank line. `Copyright` may be repeated. A file with two upstreams has two blocks.
+  the first blank line. A line without a label continues the value above it. `Copyright` may be
+  repeated. A file with two upstreams has two blocks.
 
   ```haskell
   -- Upstream: Name
@@ -26,7 +27,8 @@ This is the part of `DESIGN.md` §22.3 that concerns ported code.
 
 - Each block has a row under "Ported files", with the same values. Each upstream has a section under
   "Licence texts", headed `###` and its name, which holds its copyright lines and its full licence
-  text in a fenced block, and the text of its NOTICE file if it has one.
+  text in a fenced block. The text of its NOTICE file, if it has one, follows under `#### NOTICE`,
+  and does not count as the licence text.
 - A published package that holds a ported file also states the upstream's licence in its `.cabal`
   file, and ships the text (`DESIGN.md` §22.3 item 2).
 

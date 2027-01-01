@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Fail if ported files and THIRD-PARTY-NOTICES.md disagree (DESIGN.md §2.8 step 9, §22.3).
 
-A ported file has a header block that starts with an `Upstream:` line and ends
-at the first blank line. THIRD-PARTY-NOTICES.md shows the form. This checks that
+A ported file has a header block of labelled fields, which ends at the first
+blank line. THIRD-PARTY-NOTICES.md shows the form. Two or more of the fields
+make a block even without `Upstream:`, so that a misspelt label is reported
+instead of hiding the block. This checks that
 
   - every block has all of its fields;
   - every block has a row under "Ported files" with the same values, and every
@@ -24,35 +26,35 @@ COLUMNS = ["File", "Upstream", "URL", "Version", "Licence"]
 FIELDS = [*COLUMNS[1:], "Copyright", "Changes"]
 # What may precede a header's text on its line, in Haskell, C, Python or shell.
 COMMENT = re.compile(r"^\s*(?:--+|//+|/\*+|\*+/?|#+|\{-)?\s*\|?\s*")
+CLOSE = re.compile(r"\s*(?:-\}|\*/)\s*$")
 FIELD = re.compile(rf"({'|'.join(FIELDS)}):\s*(.*)")
 
 
 def blocks(text):
-    """Each header block, as a map from a field to its values."""
-    block = None
+    """Each header block, as a map from a field to its values. A line without a label continues the value above it."""
+    found = []
+    block = values = None
     for line in text.splitlines():
-        line = COMMENT.sub("", line, count=1).strip()
+        line = COMMENT.sub("", CLOSE.sub("", line), count=1).strip()
         field = FIELD.fullmatch(line)
-        if field and field[1] == "Upstream":
-            if block:
-                yield block
-            block = {}
-        if block is None:
-            continue
         if not line:
-            yield block
-            block = None
-        elif field and field[2]:
-            block.setdefault(field[1], []).append(field[2])
-    if block is not None:
-        yield block
+            block = values = None
+        elif field:
+            if block is None or (field[1] == "Upstream" and "Upstream" in block):
+                block = {}
+                found.append(block)
+            values = block.setdefault(field[1], [])
+            values.append(field[2])
+        elif values:
+            values[-1] = f"{values[-1]} {line}".strip()
+    return [b for b in found if "Upstream" in b or len(b) > 1]
 
 
 def read_notices(text):
-    """The table's rows, each licence section's lines, and the sections with a fenced text."""
+    """The table's rows, each licence section's lines, and the sections with a fenced text outside `#### NOTICE`."""
     rows, licences, texts = [], {}, set()
     part = section = None
-    fenced = False
+    fenced = notice = False
     for line in text.splitlines():
         if line.startswith("```"):
             fenced = not fenced
@@ -62,10 +64,13 @@ def read_notices(text):
         elif not fenced and part == "Licence texts" and line.startswith("### "):
             section = line[4:].strip()
             licences[section] = []
+            notice = False
             continue
+        elif not fenced and line.startswith("#### "):
+            notice = line[5:].strip() == "NOTICE"
         if section is not None:
             licences[section].append(line)
-            if fenced and line.strip() and not line.startswith("```"):
+            if fenced and not notice and line.strip() and not line.startswith("```"):
                 texts.add(section)
         elif part == "Ported files" and line.startswith("|"):
             rows.append(tuple(c.strip().strip("`") for c in line.strip().strip("|").split("|")))
@@ -88,15 +93,16 @@ def main():
     ported = set()
     for path in paths:
         for block in blocks(Path(path).read_text(encoding="utf-8", errors="replace")):
-            bad = [f for f in FIELDS if f not in block]
+            bad = [f for f in FIELDS if not all(block.get(f, [""]))]
             bad += [f"{f} (repeated)" for f in FIELDS if f != "Copyright" and len(block.get(f, [])) > 1]
             if bad:
                 failures.append(f"{path}: the header's fields are missing, empty or repeated: {', '.join(bad)}")
                 continue
             ported.add((path, *(block[f][0] for f in COLUMNS[1:])))
-            section = "\n".join(licences.get(block["Upstream"][0], []))
+            # A copyright line may be wrapped differently in the two places.
+            section = " ".join(" ".join(licences.get(block["Upstream"][0], [])).split())
             for copyright_line in block["Copyright"]:
-                if copyright_line not in section:
+                if " ".join(copyright_line.split()) not in section:
                     failures.append(f"{path}: not under {block['Upstream'][0]} in 'Licence texts': {copyright_line}")
 
     for row in sorted(ported - set(rows)):
