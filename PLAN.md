@@ -6,7 +6,7 @@ updates `DESIGN.md` in the same commit if it changes a decision (§2.9). Section
 to DESIGN.md. Steps are numbered `M<n>.<k>` and are in dependency order within a milestone. A step
 marked *(may split)* is expected to review as two PRs; where to cut is stated.
 
-M0 is under way: M0.1 to M0.8 are done, and M0.9 is next.
+M0 is done, and M1.1 is next.
 
 ## Tracks
 
@@ -145,13 +145,14 @@ Exit: CI green on an empty-but-wired tree (§18).
   corpus. The runner is `nesterov-corpus`, in `nesterov-bench` (DESIGN §16.3), and CI's test step
   runs it. Its table of solvers is empty until M3.7.
 
-### M0.9 Bibliography, licences and data terms
+### M0.9 Bibliography, licences and data terms (done)
 
 - Check the unmarked entries of §22.2, the licences of §22.3 and the terms of the benchmark sets of
   §17.2 that are cited before M16, against their publishers' pages and repositories; what §22.5
   assigns to M16.1 or to a named later milestone is left to it. Correct §22 and mark what was
   checked; empty §22.5's "not yet checked" paragraph of what this step covers.
-- Read [AA00] and [ART03] and correct §3.6 items 1 and 9 where memory was wrong.
+- Read [ART03] and correct §3.6 items 1 and 9 where memory was wrong. [AA00] is not openly available
+  and was not read; M3.3 reads it (DESIGN §22.5).
 - No code.
 
 ---
@@ -431,6 +432,8 @@ returns a verified certificate (§18).
 
 - Residuals of §7.1, the initial point, the `NonNeg` scaling, the predictor–corrector with
   `σ = (1 − α)³`, the step to the boundary (§7.2).
+- Read [AA00], which M0.9 could not obtain, before a module cites it, and correct §3.6 item 1 if it
+  disagrees; if it is still unobtainable, cite [AndersenHSD] and [ART03] instead (DESIGN §22.5).
 - Tests: small LPs and QPs with known solutions; the per-iteration benchmark allocates nothing.
 
 ### M3.4 Termination, certificates and `solve`
@@ -676,8 +679,9 @@ Exit: the [OSQPBench] classes at `Low` and `Medium` with a failure rate no worse
 
 ### M6.6 The OSQP benchmark classes
 
-- The seven generators of [OSQPBench] in `nesterov-bench`, the SuiteSparse lasso and Huber
-  problems and the parametric problems in `bench/PINS`; the campaign against OSQP.
+- The seven generators of [OSQPBench] in `nesterov-bench`, a port under Apache-2.0 with its header
+  and notices row (DESIGN §22.3), the SuiteSparse lasso and Huber problems and the parametric
+  problems in `bench/PINS`; the campaign against OSQP.
 
 ### M6.7 Conic splitting core
 
@@ -982,7 +986,8 @@ Exit: §16.5 passes; the continuous [CVXPYBench] problems match CVXPY's objectiv
 
 ### M9.13 The CVXPY benchmark problems
 
-- The ten continuous problems of [CVXPYBench] written in this language, with objective values
+- The ten continuous problems of [CVXPYBench] written in this language from their mathematical
+  statement, since the repository has no licence to port under (DESIGN §22.3), with objective values
   compared to CVXPY's from the reference harness; a compile-time benchmark of a hundred-constraint
   model (§19.4).
 

@@ -81,7 +81,7 @@ Sources are listed in §22 and cited as [Key]. Following canopy's rule (its §0.
 not restate facts *about* sources. Where a source's content *is* the design (the homogeneous
 embedding, a termination test, the DCP composition rule) it is transcribed, because a pointer would
 not be implementable. §22.5 says which citations were checked against the source when this document
-was written and which are still to be checked (PLAN M0.9).
+was written, which were checked since, and which are still to be checked.
 
 ---
 
@@ -499,9 +499,11 @@ MOSEK is closed source. This section rests on its documentation and its authors'
 1. **The homogeneous self-dual model.** MOSEK does not solve the problem directly; it finds a
    solution of a homogeneous model in `(x, y, s, τ, κ)` whose solutions satisfy `τκ = 0`. If
    `τ > 0`, the scaled point is optimal; if `κ > 0`, it is a certificate of primal or dual
-   infeasibility [AndersenHSD, AA00]. There is no phase one, no big-M, and no failure mode in which
-   an infeasible problem simply fails to converge. The conic and convex versions are [ART03] and
-   [AY98, AY99]; the certificates are studied in [Andersen00, Andersen01].
+   infeasibility [AndersenHSD, AA00]. There is no phase one and no big-M. For a linear problem a
+   solution with `τ + κ > 0` always exists, so an infeasible problem does not simply fail to
+   converge. For a conic problem it need not: every solution can have `τ = κ = 0`, and [ART03]
+   then stops and reports the problem as ill-posed (item 11). The conic and convex versions are
+   [ART03] and [AY98, AY99]; the certificates are studied in [Andersen00, Andersen01].
 2. **Feasibility and optimality arrive together.** In the homogeneous algorithm the primal residual,
    dual residual and complementarity gap decrease at the same rate [AndersenHSD]. The documentation
    draws the consequence: stopping early gives a point that is neither feasible nor optimal, and
@@ -525,8 +527,12 @@ MOSEK is closed source. This section rests on its documentation and its authors'
    Termination is tested on the scaled problem, so a solution can violate the original problem's
    tolerances after unscaling [MosekDoc §13.1].
 8. **Linear algebra.** Dense columns are handled apart from the sparse factorization [KDA96].
-9. **Symmetric cones:** Nesterov–Todd scaling, a Mehrotra-type predictor–corrector adapted to the
-   cones, and linear algebra that exploits the structure of the second-order cone [ART03].
+9. **Second-order cones:** Nesterov–Todd scaling, and Mehrotra's predictor–corrector and Gondzio's
+   centrality correctors adapted to the cones, with the rotated cone handled directly [ART03]. The
+   search direction comes from a Cholesky factorization of `A H⁻¹ Aᵀ`, with `H` the scaling's
+   matrix. Each cone's block of `H` is a sparse matrix plus a rank-one term, so its inverse is
+   explicit, but the rank-one term fills the product in when the cone is large. [ART03] does not
+   treat the semidefinite cone.
 10. **Nonsymmetric cones:** a primal–dual scaling after Tunçel and a higher-order corrector, so that
     the exponential and power cones are solved with nearly the reliability of the symmetric ones
     [DA22], with a complexity analysis in [BD22].
@@ -2434,7 +2440,7 @@ rules then choose the node solver for the relaxation's class.
 | Node limit, time limit | none | |
 | Big-M limit for disjunctions | `10⁴` × the largest row norm | this design (§13.4) |
 
-The defaults are checked against each solver's documentation in PLAN M0.9's way, and each is
+The defaults were checked against HiGHS's and Gurobi's documentation on 2027-01-01, and each is
 documented at the setting (§22.3 item 4). Sessions (§11.4) gain `changeBounds`, which keeps every
 dimension because it changes only the `l` and `u` of a `Box` block the session's problem already
 has (for branch and cut, the one of §13.2) and the bounds of the simplex's bounded variables, and
@@ -2544,7 +2550,8 @@ since neither format has them. An LP-format reader is not planned.
   scaling continuous columns by powers of two, adding a redundant integer variable, and switching
   presolve, cuts or heuristics off.
 - **Corpus** (§16.3): the small public instances that Primal reports (§3.7), such as `flugpl`, `gt2`,
-  `p0201`, `syn05m`, `batchdes` and `ex1223a`, with their known optima.
+  `p0201`, `syn05m`, `batchdes` and `ex1223a`, with their known optima, each under §22.4's rule on
+  copied instances.
 - **Sets** (§17.2): a fixed subset of MIPLIB 2017 [MIPLIB2017], chosen by size and by HiGHS's
   solve time, plus the classic small instances; the convex MIQP instances of QPLIB [QPLIB]; the
   mixed-integer instances of CBLIB [CBLIB]; and the two MIP problems of [CVXPYBench]. Each subset is
@@ -3493,7 +3500,7 @@ nonconvex continuous and mixed-integer sets of §14.12.
 | [OSQPBench]: the Maros–Mészáros set [MM] | QP | The hard set, at `High`, without the nonconvex `VALUES`; the first exit condition (§18) |
 | [OSQPBench]: lasso and Huber problems from SuiteSparse matrices | QP | Large and sparse |
 | [OSQPBench]: parametric problems | QP | Sessions and warm starts (§11.4) |
-| [CVXPYBench]: twelve seeded models over LP, QP, SOCP, SDP and MIP | mixed | The modelling language end to end; the MIP problems at M14 (§13.9) |
+| [CVXPYBench]: twelve seeded models over LP, QP, SOCP, SDP and MIP | mixed | The modelling language end to end; the MIP problems at M14 (§13.9). The repository states no licence, so the models are written from their mathematics, not ported (§22.3) |
 | The unconstrained problems of [MGH81], and the scalable functions of [Andrei08] at `n = 10³` and `10⁴` | smooth | The methods of §9; M7's exit, on the problems pinned for it (PLAN M7.1) |
 | [LIBSVM] datasets: `rcv1.binary`, `news20.binary`, `E2006-tfidf` and a few small dense ones (`abalone`, `bodyfat`, `cpusmall`), read by a sparse-text loader in `nesterov-bench` | regression, classification | ℓ₂- and ℓ₁-regularized logistic regression and Huber regression for §9 and §9.4; lasso and elastic-net paths for §10.4 |
 | [DIMACS1] minimum-cost flow: instances from the NETGEN, GRIDGEN and GOTO generators at pinned seeds, converted from DIMACS format to MPS by `nesterov-bench` | network LP | The network simplex (§10.8) against the dual simplex and HiGHS; M19's exit |
@@ -3851,40 +3858,40 @@ Where to start for each part of the library. Full entries are in §22.2.
 
 **Books and monographs**
 
-- [BV] S. Boyd, L. Vandenberghe. *Convex Optimization.* Cambridge University Press, 2004.
-- [NW] J. Nocedal, S. J. Wright. *Numerical Optimization*, 2nd ed. Springer, 2006.
-- [NesterovBook] Yu. Nesterov. *Lectures on Convex Optimization*, 2nd ed. Springer, 2018.
-- [NN94] Yu. Nesterov, A. Nemirovskii. *Interior-Point Polynomial Algorithms in Convex Programming.* SIAM, 1994.
-- [WrightPD] S. J. Wright. *Primal-Dual Interior-Point Methods.* SIAM, 1997.
-- [BenTalNemirovski] A. Ben-Tal, A. Nemirovski. *Lectures on Modern Convex Optimization.* SIAM, 2001.
-- [Beck] A. Beck. *First-Order Methods in Optimization.* SIAM, 2017.
-- [DavisBook] T. A. Davis. *Direct Methods for Sparse Linear Systems.* SIAM, 2006.
-- [GVL] G. H. Golub, C. F. Van Loan. *Matrix Computations*, 4th ed. Johns Hopkins University Press, 2013.
-- [Higham02] N. J. Higham. *Accuracy and Stability of Numerical Algorithms*, 2nd ed. SIAM, 2002.
-- [Maros] I. Maros. *Computational Techniques of the Simplex Method.* Kluwer, 2003.
-- [LawsonHanson] C. L. Lawson, R. J. Hanson. *Solving Least Squares Problems.* Prentice-Hall, 1974.
-- [Parikh14] N. Parikh, S. Boyd. Proximal algorithms. *Foundations and Trends in Optimization* 1(3), 2014.
-- [ADMM] S. Boyd, N. Parikh, E. Chu, B. Peleato, J. Eckstein. Distributed optimization and statistical learning via the alternating direction method of multipliers. *Foundations and Trends in Machine Learning* 3(1), 2011.
-- [VA15] L. Vandenberghe, M. S. Andersen. Chordal graphs and semidefinite optimization. *Foundations and Trends in Optimization* 1(4), 2015.
-- [Cookbook] MOSEK ApS. *MOSEK Modeling Cookbook.* https://docs.mosek.com/modeling-cookbook/
-- [Achterberg07] T. Achterberg. *Constraint Integer Programming.* PhD thesis, TU Berlin, 2007.
+- [BV] ✓ S. Boyd, L. Vandenberghe. *Convex Optimization.* Cambridge University Press, 2004.
+- [NW] ✓ J. Nocedal, S. J. Wright. *Numerical Optimization*, 2nd ed. Springer, 2006.
+- [NesterovBook] ✓ Yu. Nesterov. *Lectures on Convex Optimization*, 2nd ed. Springer, 2018.
+- [NN94] ✓ Yu. Nesterov, A. Nemirovskii. *Interior-Point Polynomial Algorithms in Convex Programming.* SIAM, 1994.
+- [WrightPD] ✓ S. J. Wright. *Primal-Dual Interior-Point Methods.* SIAM, 1997.
+- [BenTalNemirovski] ✓ A. Ben-Tal, A. Nemirovski. *Lectures on Modern Convex Optimization.* SIAM, 2001.
+- [Beck] ✓ A. Beck. *First-Order Methods in Optimization.* SIAM, 2017.
+- [DavisBook] ✓ T. A. Davis. *Direct Methods for Sparse Linear Systems.* SIAM, 2006.
+- [GVL] ✓ G. H. Golub, C. F. Van Loan. *Matrix Computations*, 4th ed. Johns Hopkins University Press, 2013.
+- [Higham02] ✓ N. J. Higham. *Accuracy and Stability of Numerical Algorithms*, 2nd ed. SIAM, 2002.
+- [Maros] ✓ I. Maros. *Computational Techniques of the Simplex Method.* Kluwer, 2003.
+- [LawsonHanson] ✓ C. L. Lawson, R. J. Hanson. *Solving Least Squares Problems.* Prentice-Hall, 1974.
+- [Parikh14] ✓ N. Parikh, S. Boyd. Proximal algorithms. *Foundations and Trends in Optimization* 1(3), 2014.
+- [ADMM] ✓ S. Boyd, N. Parikh, E. Chu, B. Peleato, J. Eckstein. Distributed optimization and statistical learning via the alternating direction method of multipliers. *Foundations and Trends in Machine Learning* 3(1), 2011.
+- [VA15] ✓ L. Vandenberghe, M. S. Andersen. Chordal graphs and semidefinite optimization. *Foundations and Trends in Optimization* 1(4), 2015.
+- [Cookbook] ✓ MOSEK ApS. *MOSEK Modeling Cookbook.* https://docs.mosek.com/modeling-cookbook/
+- [Achterberg07] ✓ T. Achterberg. *Constraint Integer Programming.* PhD thesis, TU Berlin, 2007.
 
 **Interior-point methods**
 
 - [Clarabel] ✓ P. J. Goulart, Y. Chen. Clarabel: An interior-point solver for conic programs with quadratic objectives. arXiv:2405.12762, 2024.
-- [ChenGoulart] Y. Chen, P. Goulart. An efficient implementation of interior-point methods for a class of nonsymmetric cones. arXiv, 2023.
-- [CVXOPT] L. Vandenberghe. The CVXOPT linear and quadratic cone program solvers. Technical note, 2010.
-- [ECOS] A. Domahidi, E. Chu, S. Boyd. ECOS: An SOCP solver for embedded systems. European Control Conference, 2013.
-- [Mehrotra92] S. Mehrotra. On the implementation of a primal-dual interior point method. *SIAM J. Optim.* 2(4), 1992.
-- [NT97] Yu. E. Nesterov, M. J. Todd. Self-scaled barriers and interior-point methods for convex programming. *Math. Oper. Res.* 22(1), 1997.
-- [NT98] Yu. E. Nesterov, M. J. Todd. Primal-dual interior-point methods for self-scaled cones. *SIAM J. Optim.* 8(2), 1998.
-- [SkajaaYe] A. Skajaa, Y. Ye. A homogeneous interior-point algorithm for nonsymmetric convex conic optimization. *Math. Programming* 150, 2015.
-- [Tuncel01] L. Tunçel. Generalization of primal-dual interior-point methods to convex optimization problems in conic form. *Found. Comput. Math.* 1, 2001.
-- [Hypatia] C. Coey, L. Kapelevich, J. P. Vielma. Solving natural conic formulations with Hypatia.jl. *INFORMS J. Comput.* 34(5), 2022.
+- [ChenGoulart] ✓ Y. Chen, P. Goulart. An efficient implementation of interior-point methods for a class of nonsymmetric cones. *J. Optim. Theory Appl.* 204(2), 2025. arXiv:2305.12275.
+- [CVXOPT] ✓ L. Vandenberghe. The CVXOPT linear and quadratic cone program solvers. Technical note, March 2010. http://www.seas.ucla.edu/~vandenbe/publications/coneprog.pdf
+- [ECOS] ✓ A. Domahidi, E. Chu, S. Boyd. ECOS: An SOCP solver for embedded systems. European Control Conference, 2013.
+- [Mehrotra92] ✓ S. Mehrotra. On the implementation of a primal-dual interior point method. *SIAM J. Optim.* 2(4), 1992.
+- [NT97] ✓ Yu. E. Nesterov, M. J. Todd. Self-scaled barriers and interior-point methods for convex programming. *Math. Oper. Res.* 22(1), 1997.
+- [NT98] ✓ Yu. E. Nesterov, M. J. Todd. Primal-dual interior-point methods for self-scaled cones. *SIAM J. Optim.* 8(2), 1998.
+- [SkajaaYe] ✓ A. Skajaa, Y. Ye. A homogeneous interior-point algorithm for nonsymmetric convex conic optimization. *Math. Programming* 150, 2015.
+- [Tuncel01] ✓ L. Tunçel. Generalization of primal-dual interior-point methods to convex optimization problems in conic form. *Found. Comput. Math.* 1, 2001.
+- [Hypatia] ✓ C. Coey, L. Kapelevich, J. P. Vielma. Solving natural conic formulations with Hypatia.jl. *INFORMS J. Comput.* 34(5), 2022.
 - [Primal] ✓ G. Minardi. PrimalSolver, revision `9a7d987` (2026-12-03), with its algorithm guide (`algorithms/`), benchmark report (`BENCHMARKS.md`, `docs/benchmarks.md`) and notes (`docs/`). https://github.com/c-vision/Primal
 - [DuffReid83] I. S. Duff, J. K. Reid. The multifrontal solution of indefinite sparse symmetric linear equations. *ACM Trans. Math. Software* 9(3), 1983.
 - [MA57] I. S. Duff. MA57 — a code for the solution of sparse symmetric definite and indefinite systems. *ACM Trans. Math. Software* 30(2), 2004.
-- [Ipopt] A. Wächter, L. T. Biegler. On the implementation of an interior-point filter line-search algorithm for large-scale nonlinear programming. *Math. Programming* 106, 2006.
+- [Ipopt] ✓ A. Wächter, L. T. Biegler. On the implementation of an interior-point filter line-search algorithm for large-scale nonlinear programming. *Math. Programming* 106, 2006.
 - [IPX] ✓ L. Schork, J. Gondzio. Implementation of an interior point method with basis preconditioning. *Math. Programming Computation* 12, 603–635, 2020.
 - [HiPO] ✓ F. Zanetti, J. Gondzio. A factorisation-based regularised interior point method using the augmented system. arXiv:2508.04370, 2025.
 
@@ -3909,11 +3916,11 @@ Where to start for each part of the library. Full entries are in §22.2.
 
 **Linear algebra**
 
-- [Vanderbei95] R. J. Vanderbei. Symmetric quasidefinite matrices. *SIAM J. Optim.* 5(1), 1995.
-- [AMD] P. R. Amestoy, T. A. Davis, I. S. Duff. An approximate minimum degree ordering algorithm. *SIAM J. Matrix Anal. Appl.* 17(4), 1996.
-- [Ruiz01] D. Ruiz. A scaling algorithm to equilibrate both rows and columns norms in matrices. Rutherford Appleton Laboratory, RAL-TR-2001-034, 2001.
-- [LSQR] C. C. Paige, M. A. Saunders. LSQR: an algorithm for sparse linear equations and sparse least squares. *ACM Trans. Math. Software* 8(1), 1982.
-- [LSMR] D. C.-L. Fong, M. Saunders. LSMR: an iterative algorithm for sparse least-squares problems. *SIAM J. Sci. Comput.* 33(5), 2011.
+- [Vanderbei95] ✓ R. J. Vanderbei. Symmetric quasidefinite matrices. *SIAM J. Optim.* 5(1), 1995.
+- [AMD] ✓ P. R. Amestoy, T. A. Davis, I. S. Duff. An approximate minimum degree ordering algorithm. *SIAM J. Matrix Anal. Appl.* 17(4), 1996.
+- [Ruiz01] ✓ D. Ruiz. A scaling algorithm to equilibrate both rows and columns norms in matrices. Rutherford Appleton Laboratory, RAL-TR-2001-034, 2001. https://www.numerical.rl.ac.uk/media/reports/drRAL2001034.pdf
+- [LSQR] ✓ C. C. Paige, M. A. Saunders. LSQR: an algorithm for sparse linear equations and sparse least squares. *ACM Trans. Math. Software* 8(1), 1982.
+- [LSMR] ✓ D. C.-L. Fong, M. Saunders. LSMR: an iterative algorithm for sparse least-squares problems. *SIAM J. Sci. Comput.* 33(5), 2011.
 
 **First-order and splitting methods**
 
@@ -3922,64 +3929,64 @@ Where to start for each part of the library. Full entries are in §22.2.
 - [SCS16] ✓ B. O'Donoghue, E. Chu, N. Parikh, S. Boyd. Conic optimization via operator splitting and homogeneous self-dual embedding. *J. Optim. Theory Appl.* 169(3), 1042–1068, 2016.
 - [SCS21] ✓ B. O'Donoghue. Operator splitting for a homogeneous embedding of the linear complementarity problem. *SIAM J. Optim.* 31(3), 1999–2023, 2021.
 - [AA20] ✓ J. Zhang, B. O'Donoghue, S. Boyd. Globally convergent type-I Anderson acceleration for non-smooth fixed-point iterations. *SIAM J. Optim.* 30(4), 3170–3197, 2020.
-- [COSMO] M. Garstka, M. Cannon, P. Goulart. COSMO: a conic operator splitting method for convex conic problems. *J. Optim. Theory Appl.* 190, 2021.
-- [ChambollePock] A. Chambolle, T. Pock. A first-order primal-dual algorithm for convex problems with applications to imaging. *J. Math. Imaging Vision* 40, 2011.
-- [PDLP] D. Applegate, M. Díaz, O. Hinder, H. Lu, M. Lubin, B. O'Donoghue, W. Schudy. Practical large-scale linear programming using primal-dual hybrid gradient. NeurIPS, 2021.
-- [PDLP25] D. Applegate et al. PDLP: a practical first-order method for large-scale linear programming. arXiv, 2025.
+- [COSMO] ✓ M. Garstka, M. Cannon, P. Goulart. COSMO: a conic operator splitting method for convex conic problems. *J. Optim. Theory Appl.* 190, 2021.
+- [ChambollePock] ✓ A. Chambolle, T. Pock. A first-order primal-dual algorithm for convex problems with applications to imaging. *J. Math. Imaging Vision* 40, 2011.
+- [PDLP] ✓ D. Applegate, M. Díaz, O. Hinder, H. Lu, M. Lubin, B. O'Donoghue, W. Schudy. Practical large-scale linear programming using primal-dual hybrid gradient. NeurIPS, 2021.
+- [PDLP25] ✓ D. Applegate et al. PDLP: a practical first-order method for large-scale linear programming. *Math. Programming Computation* 18(4), 1189–1233, 2026. arXiv:2501.07018.
 - [cuPDLPx] ✓ H. Lu, Z. Peng, J. Yang. cuPDLPx: a further enhanced GPU-based first-order solver for linear programming. arXiv:2507.14051, 2025.
-- [FISTA] A. Beck, M. Teboulle. A fast iterative shrinkage-thresholding algorithm for linear inverse problems. *SIAM J. Imaging Sci.* 2(1), 2009.
-- [Nesterov83] Yu. Nesterov. A method for solving the convex programming problem with convergence rate O(1/k²). *Soviet Math. Doklady* 27, 1983.
-- [Restart] B. O'Donoghue, E. Candès. Adaptive restart for accelerated gradient schemes. *Found. Comput. Math.* 15, 2015.
+- [FISTA] ✓ A. Beck, M. Teboulle. A fast iterative shrinkage-thresholding algorithm for linear inverse problems. *SIAM J. Imaging Sci.* 2(1), 2009.
+- [Nesterov83] ✓ Yu. Nesterov. A method of solving a convex programming problem with convergence rate O(1/k²). *Dokl. Akad. Nauk SSSR* 269(3), 543–547, 1983 (in Russian). English translation in *Soviet Math. Doklady* 27, 1983.
+- [Restart] ✓ B. O'Donoghue, E. Candès. Adaptive restart for accelerated gradient schemes. *Found. Comput. Math.* 15, 2015.
 
 **Smooth, active-set and simplex methods**
 
-- [LBFGS] D. C. Liu, J. Nocedal. On the limited memory BFGS method for large scale optimization. *Math. Programming* 45, 1989.
-- [LBFGSB] R. H. Byrd, P. Lu, J. Nocedal, C. Zhu. A limited memory algorithm for bound constrained optimization. *SIAM J. Sci. Comput.* 16(5), 1995.
-- [MoreThuente] J. J. Moré, D. J. Thuente. Line search algorithms with guaranteed sufficient decrease. *ACM Trans. Math. Software* 20(3), 1994.
-- [HagerZhang] W. W. Hager, H. Zhang. A new conjugate gradient method with guaranteed descent and an efficient line search. *SIAM J. Optim.* 16(1), 2005.
-- [GoldfarbIdnani] D. Goldfarb, A. Idnani. A numerically stable dual method for solving strictly convex quadratic programs. *Math. Programming* 27, 1983.
-- [DAQP] D. Arnström, A. Bemporad, D. Axehill. A dual active-set solver for embedded quadratic programming using recursive LDLᵀ updates. *IEEE Trans. Automatic Control*, 2022.
-- [Glmnet] J. Friedman, T. Hastie, R. Tibshirani. Regularization paths for generalized linear models via coordinate descent. *J. Stat. Software* 33(1), 2010.
+- [LBFGS] ✓ D. C. Liu, J. Nocedal. On the limited memory BFGS method for large scale optimization. *Math. Programming* 45, 1989.
+- [LBFGSB] ✓ R. H. Byrd, P. Lu, J. Nocedal, C. Zhu. A limited memory algorithm for bound constrained optimization. *SIAM J. Sci. Comput.* 16(5), 1995.
+- [MoreThuente] ✓ J. J. Moré, D. J. Thuente. Line search algorithms with guaranteed sufficient decrease. *ACM Trans. Math. Software* 20(3), 1994.
+- [HagerZhang] ✓ W. W. Hager, H. Zhang. A new conjugate gradient method with guaranteed descent and an efficient line search. *SIAM J. Optim.* 16(1), 2005.
+- [GoldfarbIdnani] ✓ D. Goldfarb, A. Idnani. A numerically stable dual method for solving strictly convex quadratic programs. *Math. Programming* 27, 1983.
+- [DAQP] ✓ D. Arnström, A. Bemporad, D. Axehill. A dual active-set solver for embedded quadratic programming using recursive LDLᵀ updates. *IEEE Trans. Automatic Control* 67(8), 4362–4369, 2022.
+- [Glmnet] ✓ J. Friedman, T. Hastie, R. Tibshirani. Regularization paths for generalized linear models via coordinate descent. *J. Stat. Software* 33(1), 2010.
 - [HiGHS] ✓ Q. Huangfu, J. A. J. Hall. Parallelizing the dual revised simplex method. *Math. Programming Computation* 10(1), 119–142, 2018.
-- [ForrestGoldfarb] J. J. Forrest, D. Goldfarb. Steepest-edge simplex algorithms for linear programming. *Math. Programming* 57, 1992.
-- [QPALM] B. Hermans, A. Themelis, P. Patrinos. QPALM: a proximal augmented Lagrangian method for nonconvex quadratic programs. *Math. Programming Computation* 14, 2022.
-- [ProxQP] A. Bambade, S. El-Kazdadi, A. Taylor, J. Carpentier. ProxQP: yet another quadratic programming solver for robotics and beyond. Robotics: Science and Systems, 2022.
-- [PIQP] R. Schwan, Y. Jiang, D. Kuhn, C. N. Jones. PIQP: a proximal interior-point quadratic programming solver. IEEE Conference on Decision and Control, 2023.
+- [ForrestGoldfarb] ✓ J. J. Forrest, D. Goldfarb. Steepest-edge simplex algorithms for linear programming. *Math. Programming* 57, 1992.
+- [QPALM] ✓ B. Hermans, A. Themelis, P. Patrinos. QPALM: a proximal augmented Lagrangian method for nonconvex quadratic programs. *Math. Programming Computation* 14, 2022.
+- [ProxQP] ✓ A. Bambade, S. El-Kazdadi, A. Taylor, J. Carpentier. PROX-QP: yet another quadratic programming solver for robotics and beyond. Robotics: Science and Systems, 2022.
+- [PIQP] ✓ R. Schwan, Y. Jiang, D. Kuhn, C. N. Jones. PIQP: a proximal interior-point quadratic programming solver. IEEE Conference on Decision and Control, 2023.
 
 **Modelling**
 
-- [DCP] M. Grant, S. Boyd, Y. Ye. Disciplined convex programming. In *Global Optimization: From Theory to Implementation*. Springer, 2006.
-- [CVXPY] S. Diamond, S. Boyd. CVXPY: a Python-embedded modeling language for convex optimization. *J. Machine Learning Research* 17(83), 2016.
-- [CVXPYRewriting] A. Agrawal, R. Verschueren, S. Diamond, S. Boyd. A rewriting system for convex optimization problems. *J. Control and Decision* 5(1), 2018.
-- [DPP] A. Agrawal, B. Amos, S. Barratt, S. Boyd, S. Diamond, J. Z. Kolter. Differentiable convex optimization layers. NeurIPS, 2019.
+- [DCP] ✓ M. Grant, S. Boyd, Y. Ye. Disciplined convex programming. In *Global Optimization: From Theory to Implementation*. Springer, 2006.
+- [CVXPY] ✓ S. Diamond, S. Boyd. CVXPY: a Python-embedded modeling language for convex optimization. *J. Machine Learning Research* 17(83), 2016.
+- [CVXPYRewriting] ✓ A. Agrawal, R. Verschueren, S. Diamond, S. Boyd. A rewriting system for convex optimization problems. *J. Control and Decision* 5(1), 2018.
+- [DPP] ✓ A. Agrawal, B. Amos, S. Barratt, S. Boyd, S. Diamond, J. Z. Kolter. Differentiable convex optimization layers. NeurIPS, 2019.
 
 **Mixed-integer programming, benchmarking and data**
 
-- [Achterberg20] T. Achterberg, R. E. Bixby, Z. Gu, E. Rothberg, D. Weninger. Presolve reductions in mixed integer programming. *INFORMS J. Comput.* 32(2), 2020.
-- [AchterbergKochMartin05] T. Achterberg, T. Koch, A. Martin. Branching rules revisited. *Operations Research Letters* 33(1), 2005.
-- [Balas79] E. Balas. Disjunctive programming. *Annals of Discrete Mathematics* 5, 1979.
-- [BealeTomlin70] E. M. L. Beale, J. A. Tomlin. Special facilities in a general mathematical programming system for non-convex problems using ordered sets of variables. *Proc. 5th International Conference on Operational Research*, 1970.
-- [Bonmin08] P. Bonami et al. An algorithmic framework for convex mixed integer nonlinear programs. *Discrete Optimization* 5(2), 2008.
-- [CeriaSoares99] S. Ceria, J. Soares. Convex programming for disjunctive convex optimization. *Math. Programming* 86, 1999.
-- [DRL05] E. Danna, E. Rothberg, C. Le Pape. Exploring relaxation induced neighborhoods to improve MIP solutions. *Math. Programming* 102, 2005.
-- [FGL05] M. Fischetti, F. Glover, A. Lodi. The feasibility pump. *Math. Programming* 104, 2005.
-- [Gomory60] R. E. Gomory. An algorithm for the mixed integer problem. RAND report RM-2597, 1960.
-- [LYBV16] M. Lubin, E. Yamangil, R. Bent, J. P. Vielma. Extended formulations in mixed-integer convex programming. *IPCO*, 2016.
-- [MarchandWolsey01] H. Marchand, L. A. Wolsey. Aggregation and mixed integer rounding to solve MIPs. *Operations Research* 49(3), 2001.
-- [NeumaierShcherbina04] A. Neumaier, O. Shcherbina. Safe bounds in linear and mixed-integer linear programming. *Math. Programming* 99, 2004.
-- [Pajarito] C. Coey, M. Lubin, J. P. Vielma. Outer approximation with conic certificates for mixed-integer convex problems. *Math. Programming Computation* 12, 2020.
-- [DolanMore] E. D. Dolan, J. J. Moré. Benchmarking optimization software with performance profiles. *Math. Programming* 91, 2002.
+- [Achterberg20] ✓ T. Achterberg, R. E. Bixby, Z. Gu, E. Rothberg, D. Weninger. Presolve reductions in mixed integer programming. *INFORMS J. Comput.* 32(2), 2020.
+- [AchterbergKochMartin05] ✓ T. Achterberg, T. Koch, A. Martin. Branching rules revisited. *Operations Research Letters* 33(1), 2005.
+- [Balas79] ✓ E. Balas. Disjunctive programming. *Annals of Discrete Mathematics* 5, 3–51, 1979.
+- [BealeTomlin70] ✓ E. M. L. Beale, J. A. Tomlin. Special facilities in a general mathematical programming system for non-convex problems using ordered sets of variables. In J. Lawrence (ed.), *OR 69: Proc. 5th International Conference on Operational Research*, 447–454. Tavistock, 1970.
+- [Bonmin08] ✓ P. Bonami et al. An algorithmic framework for convex mixed integer nonlinear programs. *Discrete Optimization* 5(2), 2008.
+- [CeriaSoares99] ✓ S. Ceria, J. Soares. Convex programming for disjunctive convex optimization. *Math. Programming* 86, 1999.
+- [DRL05] ✓ E. Danna, E. Rothberg, C. Le Pape. Exploring relaxation induced neighborhoods to improve MIP solutions. *Math. Programming* 102, 2005.
+- [FGL05] ✓ M. Fischetti, F. Glover, A. Lodi. The feasibility pump. *Math. Programming* 104, 2005.
+- [Gomory60] ✓ R. E. Gomory. An algorithm for the mixed integer problem. RAND report RM-2597, 1960.
+- [LYBV16] ✓ M. Lubin, E. Yamangil, R. Bent, J. P. Vielma. Extended formulations in mixed-integer convex programming. *IPCO*, 2016.
+- [MarchandWolsey01] ✓ H. Marchand, L. A. Wolsey. Aggregation and mixed integer rounding to solve MIPs. *Operations Research* 49(3), 2001.
+- [NeumaierShcherbina04] ✓ A. Neumaier, O. Shcherbina. Safe bounds in linear and mixed-integer linear programming. *Math. Programming* 99, 2004.
+- [Pajarito] ✓ C. Coey, M. Lubin, J. P. Vielma. Outer approximation with conic certificates for mixed-integer convex problems. *Math. Programming Computation* 12, 2020.
+- [DolanMore] ✓ E. D. Dolan, J. J. Moré. Benchmarking optimization software with performance profiles. *Math. Programming* 91, 2002.
 - [OSQPBench] ✓ OSQP developers. *osqp_benchmarks.* https://github.com/osqp/osqp_benchmarks
 - [CVXPYBench] ✓ CVXPY developers. *solver-benchmarks.* https://github.com/cvxpy/solver-benchmarks
-- [MM] I. Maros, C. Mészáros. A repository of convex quadratic programming problems. *Optimization Methods and Software* 11, 1999.
-- [Netlib] D. M. Gay. Electronic mail distribution of linear programming test problems. *Mathematical Programming Society COAL Newsletter* 13, 1985.
-- [CBLIB] H. A. Friberg. CBLIB 2014: a benchmark library for conic mixed-integer and continuous optimization. *Math. Programming Computation* 8, 2016.
-- [SDPLIB] B. Borchers. SDPLIB 1.2, a library of semidefinite programming test problems. *Optimization Methods and Software* 11, 1999.
-- [MIPLIB2017] A. Gleixner et al. MIPLIB 2017: data-driven compilation of the 6th mixed-integer programming library. *Math. Programming Computation* 13, 2021.
+- [MM] ✓ I. Maros, C. Mészáros. A repository of convex quadratic programming problems. *Optimization Methods and Software* 11, 1999.
+- [Netlib] ✓ D. M. Gay. Electronic mail distribution of linear programming test problems. *Mathematical Programming Society COAL Newsletter* 13, 10–12, 1985. https://www.netlib.org/lp/
+- [CBLIB] ✓ H. A. Friberg. CBLIB 2014: a benchmark library for conic mixed-integer and continuous optimization. *Math. Programming Computation* 8, 2016.
+- [SDPLIB] ✓ B. Borchers. SDPLIB 1.2, a library of semidefinite programming test problems. *Optimization Methods and Software* 11, 1999. http://euler.nmt.edu/~brian/sdplib/sdplib.html
+- [MIPLIB2017] ✓ A. Gleixner et al. MIPLIB 2017: data-driven compilation of the 6th mixed-integer programming library. *Math. Programming Computation* 13, 2021.
 - [Meyer74] R. R. Meyer. On the existence of optimal solutions to integer and mixed-integer programming problems. *Math. Programming* 7, 1974.
-- [QPLIB] F. Furini et al. QPLIB: a library of quadratic programming instances. *Math. Programming Computation* 11, 2019.
-- [Mittelmann] H. D. Mittelmann. Benchmarks for optimization software. https://plato.asu.edu/bench.html
-- [MeszarosLP] ✓ C. Mészáros. LP test problem collection. http://old.sztaki.hu/~meszaros/public_ftp/lptestset/ (subdirectories `stochlp`, `misc`, `infeas`, `problematic`, `New`; files in compressed MPS, expanded by the `emps` program distributed there).
+- [QPLIB] ✓ F. Furini et al. QPLIB: a library of quadratic programming instances. *Math. Programming Computation* 11, 2019.
+- [Mittelmann] ✓ H. D. Mittelmann. Benchmarks for optimization software. https://plato.asu.edu/bench.html
+- [MeszarosLP] ✓ C. Mészáros. LP test problem collection. https://old.sztaki.hu/~meszaros/public_ftp/lptestset/ (subdirectories `stochlp`, `misc`, `infeas`, `problematic`, `New`; files in compressed MPS, expanded by the `emps` program distributed there).
 - [DIMACS7] ✓ G. Pataki, S. Schmieta. The DIMACS library of mixed semidefinite-quadratic-linear programs. 7th DIMACS Implementation Challenge, 1999; no longer maintained. https://archive.dimacs.rutgers.edu/Challenges/Seventh/Instances/ (SeDuMi `.mat` format).
 - [Gset] ✓ The G-set graphs, generated with G. Rinaldi's graph generator `rudy` and distributed by Y. Ye. https://web.stanford.edu/~yyye/yyye/Gset/ (with `rudy.c`); mirrored in the SuiteSparse collection's `Gset` group.
 - [LiuPataki18] ✓ M. Liu, G. Pataki. Exact duals and short certificates of infeasibility and weak infeasibility in conic linear programming. *Math. Programming* 167, 435–480, 2018. arXiv:1507.00290. Instances, in SeDuMi format: https://gaborpataki.web.unc.edu/problem-instances/infeasible-and-weakly-infeasible-sdps/
@@ -4051,16 +4058,18 @@ Where to start for each part of the library. Full entries are in §22.2.
 | Software | Licence | Relation to this project |
 | :--- | :--- | :--- |
 | Clarabel.rs ✓ https://github.com/oxfordcontrol/Clarabel.rs | Apache-2.0 | Primary reference for §7. Algorithm from [Clarabel]; default magnitudes from its documented settings; source consulted |
-| OSQP https://osqp.org | Apache-2.0 | Algorithm of §8.1 from [OSQP] |
+| OSQP ✓ https://github.com/osqp/osqp | Apache-2.0; has a NOTICE file | Algorithm of §8.1 from [OSQP]; not ported. A port would carry its NOTICE (item 2) |
+| `osqp_benchmarks` ✓ https://github.com/osqp/osqp_benchmarks | Apache-2.0; no NOTICE file | **Ported**: the seven problem generators, in `nesterov-bench` (§17.2) |
+| `solver-benchmarks` ✓ https://github.com/cvxpy/solver-benchmarks | none stated | **Not ported.** Run from a fetched copy; its models are written here from their mathematical statement (§17.2) |
 | QDLDL ✓ https://github.com/osqp/qdldl | Apache-2.0; no NOTICE file in the repository | **Ported**: the LDLᵀ of §4.3 follows its algorithm |
 | SCS ✓ https://github.com/cvxgrp/scs | MIT | Algorithm of §8.2 from [SCS21]; cone projections |
 | HiGHS ✓ https://github.com/ERGO-Code/HiGHS | MIT | Design reference for §10.5, §10.6 and §13; default MIP tolerances (§13.6); reference solver |
-| SCIP https://scipopt.org | Apache-2.0 | Reference solver for §13; design per [Achterberg07] |
-| Pajarito.jl https://github.com/jump-dev/Pajarito.jl | MPL-2.0 | Algorithm of §13.5's outer approximation from [Pajarito]; reference solver |
-| SuiteSparse AMD https://github.com/DrTimothyAldenDavis/SuiteSparse | BSD-3-Clause | **Ported**: the ordering of §4.2 follows [AMD] and its reference implementation |
-| CVXPY https://www.cvxpy.org | Apache-2.0 | Atom library and canonicalizations as a reference for §12 |
+| SCIP ✓ https://github.com/scipopt/scip | Apache-2.0 | Reference solver for §13; design per [Achterberg07] |
+| Pajarito.jl ✓ https://github.com/jump-dev/Pajarito.jl | MPL-2.0 | Algorithm of §13.5's outer approximation from [Pajarito]; reference solver |
+| SuiteSparse AMD ✓ https://github.com/DrTimothyAldenDavis/SuiteSparse | BSD-3-Clause, in `AMD/Doc/License.txt`; SuiteSparse's other packages have their own licences | **Ported**: the ordering of §4.2 follows [AMD] and its reference implementation |
+| CVXPY ✓ https://github.com/cvxpy/cvxpy | Apache-2.0 | Atom library and canonicalizations as a reference for §12 |
 | `linear` ✓ https://hackage.haskell.org/package/linear | BSD-3-Clause | Dependency of `nesterov-model`; operator names and fixities mirrored (§12.5) |
-| ECOS, CVXOPT | GPL-3.0 | **Papers and documentation only.** Their source is not consulted for code, because the licence is incompatible with this project's |
+| ECOS ✓ https://github.com/embotech/ecos, CVXOPT ✓ https://github.com/cvxopt/cvxopt | GPL-3.0; CVXOPT "or later" | **Papers and documentation only.** Their source is not consulted for code, because the licence is incompatible with this project's |
 | PrimalSolver ✓ https://github.com/c-vision/Primal | Apache-2.0 | Prior art (§3.7): documentation and benchmark notes read; source consulted for design only, nothing ported. Optional benchmark reference (§17.4) |
 | MOSEK | proprietary | Public documentation and papers only (§3.6) |
 | Ipopt https://github.com/coin-or/Ipopt | EPL-2.0 | Algorithm of §14.6 from [Ipopt]; documentation and paper; nothing ported. Reference solver |
@@ -4093,7 +4102,8 @@ Where to start for each part of the library. Full entries are in §22.2.
    every licence text, and its `extra-doc-files` lists the upstream's NOTICE file if it has one, as
    Apache-2.0 §4(d) requires. `scripts/check-notices.py` checks that every published package
    holding a ported file has these fields, and `cabal check` checks their syntax (PLAN M1.6,
-   M12.5). `nesterov-bench` is not published, so its ported files (Hypatia.jl's for M5.8, COCO's
+   M12.5). `nesterov-bench` is not published, so its ported files (Hypatia.jl's for M5.8,
+   `osqp_benchmarks`' for M6.6, COCO's
    for M20.2, BoTorch's for M20.12, where they land there) need the headers and the notices rows
    only; its `license` field stays the project's. `nesterov-blackbox` is published, so a ported
    file in its test suite needs the fields.
@@ -4115,6 +4125,23 @@ it lists. A set whose terms do not allow fetching for benchmarking is dropped, a
 removed from §17.2 or §14.12 in the step that finds this out. Sets generated from a paper's
 formulas, such as [COPS], [MoreWild09] and the bi-objective problems, need no terms.
 
+The terms of the sets first used before M16, as their own pages stated them on 2027-01-01:
+
+| Set | Terms stated |
+| :--- | :--- |
+| [CBLIB] | Redistribution and use permitted, with or without modification, if the copyright notice is kept and names are not used to endorse |
+| [QPLIB] | CC-BY-4.0 |
+| [MIPLIB2017] | CC-BY-SA-4.0 by default; a submitter could choose another licence. In the set's paper; the site's pages do not repeat it |
+| [OSQPBench] | Apache-2.0 for the repository, which holds the Maros–Mészáros files it uses; its SuiteSparse matrices are CC-BY-4.0 |
+| [CVXPYBench] | None: the repository has no licence file |
+| [Netlib], [MM], [SDPLIB], [MeszarosLP], [Mittelmann], [DIMACS7], [Gset], [LiuPataki18] | None on the pages read. All are offered for download as public test sets, and [SDPLIB] asks to be cited |
+| [LIBSVM] | None; checked again when it is first pinned (§22.5) |
+
+None forbids fetching for benchmarks, so none is dropped. A set that states no terms is not
+redistributed. **A case in the regression corpus (§16.3) is a redistribution**, since its
+problem file is committed: an instance copied from a set needs terms that permit it, recorded beside
+the case. Otherwise the case is a problem of our own that shows the same bug.
+
 ### 22.5 What was checked
 
 Checked on 2026-11-12 against the sources: the feature descriptions of Clarabel, OSQP, SCS, HiGHS
@@ -4123,12 +4150,32 @@ MOSEK's own publication list; Clarabel's settings; the contents of [OSQPBench] a
 ✓ entries above; the description of Primal in §3.7 against its repository at `9a7d987`
 (2026-12-03, checked that day); and the type-level claims of §12.2 and §12.5 by compiling a prototype.
 
-Not yet checked: bibliographic details of the unmarked entries; the licences of OSQP,
-SuiteSparse AMD, CVXPY, ECOS, CVXOPT, SCIP and Pajarito.jl, which are stated from memory; the
-solver defaults quoted in §13.6; the terms of the benchmark
-sets. PLAN M0.9 checks all three before any code cites them. The description of what [AA00] and
-[ART03] contain beyond their titles (§3.6 items 1 and 9) is from memory of the papers and is checked
-in the same step.
+Checked on 2027-01-01 (PLAN M0.9), for everything cited before M16 except what the paragraphs below
+assign to a later step:
+
+- **Bibliography.** The unmarked entries of §22.2 before "Nonconvex optimization", now ✓: against the
+  metadata their publishers deposit with Crossref, or the publisher's, author's or proceedings'
+  own page. Seven have weaker evidence, because their own page does not exist or could not be read:
+  [GVL] and the 1974 edition of [LawsonHanson] were checked in Open Library, [Gomory60] in MIPLIB
+  2010's bibliography, [Achterberg07] in a search index's copy of the dblp record, [BealeTomlin70]
+  and [Netlib] in later papers' reference lists, and the English translation of [Nesterov83] not at
+  all, only the Russian original. The corrections: [ChenGoulart] and [PDLP25] have appeared in
+  journals, [Nesterov83]'s title was wrong, and [MeszarosLP]'s `http` address now redirects to a
+  missing page while the `https` one works.
+- **Licences** of OSQP, SuiteSparse AMD, CVXPY, ECOS, CVXOPT, SCIP and Pajarito.jl, in their
+  repositories. All were as stated. Two rows were missing from §22.3 and are added:
+  [OSQPBench], whose generators are ported, and [CVXPYBench], which has no licence.
+- **Solver defaults** of §13.6, in HiGHS's and Gurobi's documentation. All were as stated.
+- **Terms of the benchmark sets**, now in §22.4.
+- **[ART03]**, in its preprint of 2000-12-18 (https://optimization-online.org/2000/12/245/), not the
+  journal version: the sections on the homogeneous model, the correctors, the search direction and
+  the stopping criteria. §3.6 items 1 and 9 were corrected from it.
+
+**[AA00] has not been read.** The chapter is not openly available. Its abstract, as a
+search index gives it, says that it describes the algorithm and the linear algebra of MOSEK's
+interior-point optimizer, with emphasis on the homogeneous algorithm. SciPy 1.10.1's `_linprog_ip.py`, which implements it and cites
+it by equation, agrees with what §3.6 item 1 says of it, and that item rests on [AndersenHSD], which
+was read, for the same statements. PLAN M3.3 reads the chapter before its modules cite it.
 
 Everything §14 added on 2026-12-09 is from memory: the "Nonconvex optimization" entries of §22.2,
 the licences of the software rows for Ipopt through COCO in §22.3, the terms of the benchmark sets
@@ -4160,7 +4207,7 @@ state none: [LIBSVM]'s are checked when it is first pinned (PLAN M7.12, before r
 §22.4 requires, and [BAL]'s in M16.1. The third is whether the [COPS] report's formulations may be
 reimplemented, checked in M16.1.
 
-PLAN M0.9 checks only what is cited before M16: the entries and rows that the paragraphs above do
+PLAN M0.9 checked only what is cited before M16: the entries and rows that the paragraphs above do
 not assign to M16.1 or to a later milestone. M16.1 runs first after release 0.2, and M17, M18,
 M19 and M20 each wait for it, since their code cites what it checks. That `license:` accepts the
 SPDX conjunction of §22.3 item 2 was checked only against Cabal-syntax's SPDX grammar, which has
