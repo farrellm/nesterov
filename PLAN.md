@@ -151,8 +151,7 @@ Exit: CI green on an empty-but-wired tree (§18).
   §17.2 that are cited before M16, against their publishers' pages and repositories; what §22.5
   assigns to M16.1 or to a named later milestone is left to it. Correct §22 and mark what was
   checked; empty §22.5's "not yet checked" paragraph of what this step covers.
-- Read [ART03] and correct §3.6 items 1 and 9 where memory was wrong. [AA00] is not openly available
-  and was not read; M3.3 reads it (DESIGN §22.5).
+- Read [AA00] and [ART03] and correct §3.6 items 1 and 9 where memory was wrong.
 - No code.
 
 ---
@@ -432,8 +431,6 @@ returns a verified certificate (§18).
 
 - Residuals of §7.1, the initial point, the `NonNeg` scaling, the predictor–corrector with
   `σ = (1 − α)³`, the step to the boundary (§7.2).
-- Read [AA00], which M0.9 could not obtain, before a module cites it, and correct §3.6 item 1 if it
-  disagrees; if it is still unobtainable, cite [AndersenHSD] and [ART03] instead (DESIGN §22.5).
 - Tests: small LPs and QPs with known solutions; the per-iteration benchmark allocates nothing.
 
 ### M3.4 Termination, certificates and `solve`

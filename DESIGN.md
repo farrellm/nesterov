@@ -500,10 +500,11 @@ MOSEK is closed source. This section rests on its documentation and its authors'
    solution of a homogeneous model in `(x, y, s, τ, κ)` whose solutions satisfy `τκ = 0`. If
    `τ > 0`, the scaled point is optimal; if `κ > 0`, it is a certificate of primal or dual
    infeasibility [AndersenHSD, AA00]. There is no phase one and no big-M. For a linear problem a
-   solution with `τ + κ > 0` always exists, so an infeasible problem does not simply fail to
-   converge. For a conic problem it need not: every solution can have `τ = κ = 0`, and [ART03]
-   then stops and reports the problem as ill-posed (item 11). The conic and convex versions are
-   [ART03] and [AY98, AY99]; the certificates are studied in [Andersen00, Andersen01].
+   solution with `τ + κ > 0` always exists, and it has `τ > 0` exactly when the primal and the dual
+   are both feasible [AA00], so an infeasible problem does not simply fail to converge. For a conic
+   problem it need not: every solution can have `τ = κ = 0`, and [ART03] then stops and reports the
+   problem as ill-posed (item 11). The conic and convex versions are [ART03] and [AY98, AY99]; the
+   certificates are studied in [Andersen00, Andersen01].
 2. **Feasibility and optimality arrive together.** In the homogeneous algorithm the primal residual,
    dual residual and complementarity gap decrease at the same rate [AndersenHSD]. The documentation
    draws the consequence: stopping early gives a point that is neither feasible nor optimal, and
@@ -526,7 +527,10 @@ MOSEK is closed source. This section rests on its documentation and its authors'
 7. **Scaling, with a stated caveat.** Rows and columns are scaled when the data is badly scaled.
    Termination is tested on the scaled problem, so a solution can violate the original problem's
    tolerances after unscaling [MosekDoc §13.1].
-8. **Linear algebra.** Dense columns are handled apart from the sparse factorization [KDA96].
+8. **Linear algebra.** Dense columns are handled apart from the sparse factorization, by a modified
+   Schur complement [KDA96]. The plain one factors the sparse columns' `Aₛ Aₛᵀ`, which can be
+   singular or nearly so, and is unstable in practice; the modified one first adds to its diagonal
+   to make it nonsingular, and corrects for that afterwards [AA00].
 9. **Second-order cones:** Nesterov–Todd scaling, and Mehrotra's predictor–corrector and Gondzio's
    centrality correctors adapted to the cones, with the rotated cone handled directly [ART03]. The
    search direction comes from a Cholesky factorization of `A H⁻¹ Aᵀ`, with `H` the scaling's
@@ -1451,7 +1455,8 @@ one ordering for the whole solve, signs known in advance.
   refinement, not accuracy. Starting magnitudes are Clarabel's published defaults (§3.1).
 - **Second-order cones** keep the matrix sparse: `H` for a cone of dimension `k` is diagonal plus
   rank two, and is expanded with two extra rows and columns instead of a dense `k×k` block [ECOS].
-- **Dense columns** of `A` are split off and handled by a Schur complement [KDA96].
+- **Dense columns** of `A` are split off and handled by the modified Schur complement of [KDA96], not
+  the plain one, which is unstable (§3.6 item 8).
 - **Normal equations**, when `P = 0` and the symbolic analysis says they are cheaper (§3.4).
   Eliminating `Δz` from the rows of `NonNeg` (and `Box`) cones, whose `H` is diagonal, gives
   `Aₙᵀ H⁻¹ Aₙ`, an `n × n` block on `Δx`; the rows of `Zero` cones, whose `H` is zero, stay in a
@@ -4170,12 +4175,9 @@ assign to a later step:
 - **[ART03]**, in its preprint of 2000-12-18 (https://optimization-online.org/2000/12/245/), not the
   journal version: the sections on the homogeneous model, the correctors, the search direction and
   the stopping criteria. §3.6 items 1 and 9 were corrected from it.
-
-**[AA00] has not been read.** The chapter is not openly available. Its abstract, as a
-search index gives it, says that it describes the algorithm and the linear algebra of MOSEK's
-interior-point optimizer, with emphasis on the homogeneous algorithm. SciPy 1.10.1's `_linprog_ip.py`, which implements it and cites
-it by equation, agrees with what §3.6 item 1 says of it, and that item rests on [AndersenHSD], which
-was read, for the same statements. PLAN M3.3 reads the chapter before its modules cite it.
+- **[AA00]**, the published chapter. It agrees with §3.6 item 1, and items 1 and 8 and §7.3's dense
+  columns were made more precise from it. It describes the optimizer of 2000, for linear problems
+  only.
 
 Everything §14 added on 2026-12-09 is from memory: the "Nonconvex optimization" entries of §22.2,
 the licences of the software rows for Ipopt through COCO in §22.3, the terms of the benchmark sets

@@ -39,6 +39,5 @@ Written as changes land, not at release (DESIGN.md §2.9).
   belongs to no case. CI's test step runs it, as step 10 of DESIGN.md §2.8.
 - Bibliography, licences and data terms (M0.9): DESIGN.md §22's entries, software licences and
   benchmark-set terms that are cited before M16 were checked against their sources, and §22.5 records
-  how. §3.6 is corrected from [ART03]. [CVXPYBench] has no licence, so its models are not ported. A
-  corpus case copied from a benchmark set needs terms that permit redistribution (§22.4). [AA00] could
-  not be obtained, and M3.3 reads it.
+  how. §3.6 is corrected from [ART03] and [AA00]. [CVXPYBench] has no licence, so its models are not
+  ported. A corpus case copied from a benchmark set needs terms that permit redistribution (§22.4).
