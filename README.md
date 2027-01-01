@@ -43,4 +43,5 @@ used. `DESIGN.md` §22.1 lists them by component.
 
 ## Licence
 
-BSD-3-Clause.
+BSD-3-Clause. A file ported from another project keeps that project's licence, and
+[`THIRD-PARTY-NOTICES.md`](./THIRD-PARTY-NOTICES.md) lists every one. There are none yet.

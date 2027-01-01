@@ -148,3 +148,7 @@ jobs:
       # 6: ormolu reads default-extensions from the cabal file; never --no-cabal (§2.5)
       - name: ormolu
         run: ormolu --mode check $(git ls-files '*.hs')
+
+      # 9
+      - name: Ported files and their notices agree (§22.3)
+        run: python3 scripts/check-notices.py

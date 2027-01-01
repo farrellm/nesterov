@@ -6,7 +6,7 @@ updates `DESIGN.md` in the same commit if it changes a decision (§2.9). Section
 to DESIGN.md. Steps are numbered `M<n>.<k>` and are in dependency order within a milestone. A step
 marked *(may split)* is expected to review as two PRs; where to cut is stated.
 
-M0 is under way: M0.1 to M0.6 are done, and M0.7 is next.
+M0 is under way: M0.1 to M0.7 are done, and M0.8 is next.
 
 ## Tracks
 
@@ -133,7 +133,7 @@ Exit: CI green on an empty-but-wired tree (§18).
   run's `nesterov-linalg` is the checked one.
 - The hlint restriction of rule 6 with its list of kernel namespaces, and a fixture per namespace.
 
-### M0.7 Notices
+### M0.7 Notices (done)
 
 - `THIRD-PARTY-NOTICES.md` (empty table, policy text of §22.3), `scripts/check-notices.py`, CI
   step 9.

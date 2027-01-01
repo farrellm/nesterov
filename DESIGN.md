@@ -393,7 +393,8 @@ By module name, across packages:
    of a fixed one, which would hide a kernel that starts to allocate). A benchmark without a baseline
    row fails. Allocation is machine-independent; time is reported, not gated.
 9. `scripts/check-notices.py`: every file whose header names an upstream source has a row in
-   `THIRD-PARTY-NOTICES.md`, and every row a file (§22.3).
+   `THIRD-PARTY-NOTICES.md` with the same values, every row a file, and every upstream its licence
+   text there (§22.3).
 10. The regression corpus: the small problems under `nesterov/test/corpus/` must reach their
     recorded status, objective and iteration count (§16.3).
 
@@ -4075,8 +4076,9 @@ Where to start for each part of the library. Full entries are in §22.2.
    its sources by the keys above.
 2. A module that follows an upstream implementation closely enough to be a port says so in its
    header, with the upstream's name, URL, version or commit, licence and copyright line, and a
-   statement of what was changed (as Apache-2.0 §4 requires). That file is under the upstream's
-   licence. `THIRD-PARTY-NOTICES.md` lists every such file with the full licence texts, and
+   statement of what was changed (as Apache-2.0 §4 requires). These are labelled fields, in the
+   form `THIRD-PARTY-NOTICES.md` shows, so that a script can read them. That file is under the
+   upstream's licence. `THIRD-PARTY-NOTICES.md` lists every such file with the full licence texts, and
    `scripts/check-notices.py` keeps the list and the headers in agreement (§2.8 step 9), for every
    package, published or not. A published package whose source distribution contains such a file,
    in its library or in a test suite (since `cabal sdist` ships both), states it in its `.cabal`
