@@ -1,0 +1,4 @@
+problem: problem.txt
+solver: cannot-read
+outcome: Solved Full
+iterations: 4

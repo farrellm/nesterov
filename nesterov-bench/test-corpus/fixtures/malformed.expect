@@ -1,0 +1,4 @@
+problem: problem.txt
+solver: counts-lines
+outcome: Solved Full
+iteration: 4

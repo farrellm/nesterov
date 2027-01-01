@@ -75,7 +75,8 @@ jobs:
       - name: Build, with -Werror
         run: cabal build all $CABAL_FLAGS
 
-      # 2
+      # 2, and 10: the corpus is run by a suite, nesterov-corpus, so here and in
+      # the checked build.
       - name: Test
         run: cabal test all $CABAL_FLAGS --test-show-details=direct
 

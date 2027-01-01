@@ -1,6 +1,6 @@
 # nesterov
 
-An optimization library in Haskell with a convex core. **M0 (infrastructure) is under way (M0.7)**
+An optimization library in Haskell with a convex core. **M0 (infrastructure) is under way (M0.8)**
 ([`PLAN.md`](./PLAN.md)). [`DESIGN.md`](./DESIGN.md) is the architecture and is ahead of the code.
 Where the two disagree, the design is the intent and the code is behind. Conventions are canopy's
 (`../canopy`) on purpose (§2, D11).
@@ -13,7 +13,7 @@ Where the two disagree, the design is the intent and the code is behind. Convent
 | [`nesterov-model/`](./nesterov-model/CLAUDE.md) | `Nesterov.DCP.*`, `Nesterov.Model.Nonlinear.*`: the modelling language (§12, §14.11). |
 | [`nesterov-io/`](./nesterov-io/CLAUDE.md) | `Nesterov.IO.*`: file formats (§13.8, §14.12). |
 | [`nesterov-blackbox/`](./nesterov-blackbox/CLAUDE.md) | `Nesterov.BlackBox.*`: ask/tell methods (§14.9). |
-| [`nesterov-bench/`](./nesterov-bench/CLAUDE.md) | The benchmark harness (§17). Not published. |
+| [`nesterov-bench/`](./nesterov-bench/CLAUDE.md) | The benchmark harness (§17), and the regression corpus's runner (§16.3). Not published. |
 
 | Path | What it is |
 | :--- | :--- |
@@ -59,6 +59,8 @@ from the root:
 - Build: `cabal build all --enable-tests --enable-benchmarks --ghc-options=-Werror`
 - Test: `cabal test all`, then the checked build, which has its own build directory:
   `cabal test all --project-file=cabal.project.checked --builddir=dist-checked`
+- Regression corpus alone (`nesterov/test/corpus/`, §16.3; the test commands include it):
+  `cabal test nesterov-corpus --test-show-details=direct`
 - Doctest, one library at a time (`nesterov-linalg`, `nesterov`, `nesterov-model`,
   `nesterov-blackbox`):
   `cabal repl --with-repl=doctest --repl-options=-Wno-missing-export-lists lib:nesterov`

@@ -204,11 +204,12 @@ A root `cabal.project` lists seven packages, each in a directory of its own name
 | `nesterov-model` | `Nesterov.DCP.*`: the typed modelling language over `Nesterov.Expr` (§12); `Nesterov.Model.Nonlinear.*`: nonlinear models (§14.11) | `nesterov`, `nesterov-linalg`, `vector`, `linear`, `optics-core` |
 | `nesterov-io` | `Nesterov.IO.*`: MPS, QPS, CBF and SDPA readers and writers, with integrality (§13.8); the AMPL `.nl` reader (§14.12) | `nesterov`, `nesterov-linalg`, `vector`, `bytestring` |
 | `nesterov-blackbox` | `Nesterov.BlackBox.*`: ask/tell methods, derivative-free methods, CMA-ES, differential evolution, Bayesian optimization (§14.9) | `nesterov`, `nesterov-linalg`, `vector`, `optics-core`, `optics-th`, `async` |
-| `nesterov-bench` | The benchmark harness and its executables (§17), with the converters of §17.2 (SeDuMi `.mat`, DIMACS, MATPOWER, LIBSVM). Not published. | all of the above, `aeson`, `zlib` |
+| `nesterov-bench` | The benchmark harness and its executables (§17), with the converters of §17.2 (SeDuMi `.mat`, DIMACS, MATPOWER, LIBSVM) and the runner of the regression corpus (§16.3). Not published. | all of the above, `aeson`, `zlib` |
 
-The last column lists direct dependencies: cabal requires a package that a module imports to be in
-that package's own `build-depends`, even when another dependency brings it in. `optics-th` is the
-home of `makeFieldLabelsNoPrefix` (§2.7), which every package with a settings record uses.
+The last column lists the library's direct dependencies, not those of its tests: cabal requires a
+package that a module imports to be in that package's own `build-depends`, even when another
+dependency brings it in. `optics-th` is the home of `makeFieldLabelsNoPrefix` (§2.7), which every
+package with a settings record uses.
 
 **Why split there.** The trigger is dependency divergence, as in canopy (its §2.1). `linear` brings
 `lens` and its tree, which a user of the solvers should not pay for. The kernels have a second
@@ -396,7 +397,8 @@ By module name, across packages:
    `THIRD-PARTY-NOTICES.md` with the same values, every row a file, and every upstream its licence
    text there (§22.3).
 10. The regression corpus: the small problems under `nesterov/test/corpus/` must reach their
-    recorded status, objective and iteration count (§16.3).
+    recorded status, objective and iteration count (§16.3). The runner is a test suite,
+    `nesterov-corpus`, so step 2 runs it, with both project files.
 
 A **nightly** job fetches the pinned benchmark sets (§17.2), runs the full campaign and the
 reference solvers, and uploads the JSONL results. It does not gate merges; a regression there
@@ -3413,7 +3415,10 @@ differences; the Nesterov–Todd scaling satisfies `Wᵀ⁻¹s = Wz`.
 - **The regression corpus** (`nesterov/test/corpus/`): every fixed bug adds its problem, with the
   expected outcome kind, objective and *iteration count*. Solvers are deterministic (§4.6), so an
   iteration count is an exact golden; a change to one is read before it is accepted, and the commit
-  says why the new behaviour is right (canopy's rule 7).
+  says why the new behaviour is right (canopy's rule 7). A case is a problem file and a
+  `<case>.expect` beside it, whose fields the directory's `README.md` describes. Each names its
+  solver. The runner is a suite of `nesterov-bench`, not of `nesterov`: the readers are in packages
+  that depend on `nesterov`, and cabal rejects that cycle even for a test suite.
 
 ### 16.4 The front end
 

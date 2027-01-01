@@ -1,0 +1,6 @@
+# The scripted solver counts the lines of the problem.
+problem: problem.txt
+solver: counts-lines
+outcome: Solved Full
+objective: 2
+iterations: 4

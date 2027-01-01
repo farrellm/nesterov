@@ -6,7 +6,7 @@ updates `DESIGN.md` in the same commit if it changes a decision (§2.9). Section
 to DESIGN.md. Steps are numbered `M<n>.<k>` and are in dependency order within a milestone. A step
 marked *(may split)* is expected to review as two PRs; where to cut is stated.
 
-M0 is under way: M0.1 to M0.7 are done, and M0.8 is next.
+M0 is under way: M0.1 to M0.8 are done, and M0.9 is next.
 
 ## Tracks
 
@@ -138,11 +138,12 @@ Exit: CI green on an empty-but-wired tree (§18).
 - `THIRD-PARTY-NOTICES.md` (empty table, policy text of §22.3), `scripts/check-notices.py`, CI
   step 9.
 
-### M0.8 Corpus runner
+### M0.8 Corpus runner (done)
 
 - The format of `nesterov/test/corpus/` (a problem file and an expectation: outcome kind,
   objective, iteration count, solver), a runner that is a test suite, and CI step 10 on an empty
-  corpus.
+  corpus. The runner is `nesterov-corpus`, in `nesterov-bench` (DESIGN §16.3), and CI's test step
+  runs it. Its table of solvers is empty until M3.7.
 
 ### M0.9 Bibliography, licences and data terms
 
@@ -458,7 +459,8 @@ returns a verified certificate (§18).
 ### M3.7 Corpus and first campaign
 
 - Netlib and Maros–Mészáros known-answer tests in the nightly job, with `Refused` as the known
-  answer for `VALUES`; a first set of corpus cases with iteration goldens in CI.
+  answer for `VALUES`; the solver's row in the corpus runner's table (M0.8), and a first set of
+  corpus cases with iteration goldens in CI.
 - The `.qplib` converter in `nesterov-bench` (DESIGN §17.2): QPLIB's text format to a `Problem`
   for instances with linear constraints, its objective constant `b₀` and `maximize` read into
   `offset` and `sense` (§5.1), with a test against a hand-written instance and against the
