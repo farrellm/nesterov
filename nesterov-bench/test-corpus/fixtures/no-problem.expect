@@ -1,0 +1,4 @@
+problem: absent.txt
+solver: counts-lines
+outcome: Solved Full
+iterations: 4

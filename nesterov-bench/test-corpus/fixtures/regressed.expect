@@ -1,0 +1,4 @@
+problem: problem.txt
+solver: counts-lines
+outcome: PrimalInfeasible Full
+iterations: 3

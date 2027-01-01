@@ -33,3 +33,7 @@ Written as changes land, not at release (DESIGN.md §2.9).
 - Notices (M0.7): `THIRD-PARTY-NOTICES.md` holds the policy on ported code, the form of a port's
   header, and a table of ported files, which is empty. `scripts/check-notices.py` fails when a header,
   its row or its licence text is missing or they disagree, and CI runs it as step 9 of DESIGN.md §2.8.
+- The corpus runner (M0.8): `nesterov/test/corpus/` will hold a problem file and a `.expect` file for
+  each fixed bug, in the format its `README.md` describes, and is empty. The suite `nesterov-corpus` in
+  `nesterov-bench` fails when a case misses its outcome, objective or iteration count, or when a file
+  belongs to no case. CI's test step runs it, as step 10 of DESIGN.md §2.8.
