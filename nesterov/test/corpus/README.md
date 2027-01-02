@@ -8,6 +8,9 @@ A case is a problem file, in a format that `nesterov-bench` or `nesterov-io` rea
 expectation beside it, `<case>.expect`. Two cases may share a problem, for example to run it with
 two solvers. There are no subdirectories, and a file that no expectation names fails the suite.
 
+A committed problem is redistributed. One copied from a benchmark set needs terms that permit it,
+named in a comment in its expectation (`DESIGN.md` §22.4).
+
 ```
 # What the bug was, and why this answer is right.
 problem: dependent-rows.mps

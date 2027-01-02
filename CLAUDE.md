@@ -1,7 +1,7 @@
 # nesterov
 
-An optimization library in Haskell with a convex core. **M0 (infrastructure) is under way (M0.8)**
-([`PLAN.md`](./PLAN.md)). [`DESIGN.md`](./DESIGN.md) is the architecture and is ahead of the code.
+An optimization library in Haskell with a convex core. **M0 (infrastructure) is done, and M1
+(kernels) is next** ([`PLAN.md`](./PLAN.md)). [`DESIGN.md`](./DESIGN.md) is the architecture and is ahead of the code.
 Where the two disagree, the design is the intent and the code is behind. Conventions are canopy's
 (`../canopy`) on purpose (§2, D11).
 
