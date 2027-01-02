@@ -6,7 +6,7 @@
 -- come from 'withDim' and 'withVec'; 'sized' is where a length is checked.
 --
 -- The operations run in 'ST', write into a vector the caller gives them, and
--- allocate nothing. An operand that is only read can be a 'Vec' or an 'MVec'
+-- allocate nothing. An operand that is only read can be a t'Vec' or an t'MVec'
 -- ('Source'), and may be the one that is written. Sums are taken in index
 -- order, so a result is the same bits every time.
 --
