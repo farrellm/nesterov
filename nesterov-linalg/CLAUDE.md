@@ -11,7 +11,8 @@ runs.
 
 `Nesterov.LinAlg.Vector` is the API of the vectors, and `Nesterov.LinAlg.Internal.Vector` their
 representation and loops. A kernel takes what it only reads as a `View`, through `Source` (§4.1). Its
-benchmark's baseline row must be 0 bytes, and these made one allocate:
+benchmark's baseline row must be 0 bytes, and the benchmark must take under about 2 µs: the gate's slack
+grows with the time, and from 4 µs it lets a boxed result through. These made one allocate:
 
 - a scalar result returned lazily: use `pure $!`
 - a floating-point literal with an exponent beyond about 100, which GHC builds from a `Rational` at run

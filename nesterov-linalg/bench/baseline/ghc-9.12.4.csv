@@ -2,13 +2,13 @@ Name,Mean (ps),2*Stdev (ps),Allocated,Copied,Peak Memory
 All.nesterov-linalg.render the components,77153,7664,264,0,6291456
 All.nesterov-linalg.Index.sum 10000 by indexAt,12842519,710280,16,0,6291456
 "All.nesterov-linalg.Index.prefix sums of 10000 by readAt, writeAt and modifyAt",33999862,2145764,80048,2,10485760
-All.nesterov-linalg.Vector of 10000.copy,1896066,157164,0,0,10485760
-All.nesterov-linalg.Vector of 10000.fill,2800876,169146,0,0,10485760
-All.nesterov-linalg.Vector of 10000.scale,9648578,592360,0,0,10485760
-All.nesterov-linalg.Vector of 10000.axpy,7132277,481022,0,0,10485760
-All.nesterov-linalg.Vector of 10000.dot,12423445,1226396,0,0,10485760
-All.nesterov-linalg.Vector of 10000.norm1,12281080,682084,0,0,10485760
-All.nesterov-linalg.Vector of 10000.norm2,12321604,372610,0,0,10485760
-"All.nesterov-linalg.Vector of 10000.norm2, whose square overflows",34135364,2659982,0,0,10485760
-All.nesterov-linalg.Vector of 10000.normInf,5516519,466608,0,0,10485760
-All.nesterov-linalg.Vector of 10000.allFinite,9610177,389028,0,0,10485760
+All.nesterov-linalg.Vector of 500.copy,44928,2728,0,0,10485760
+All.nesterov-linalg.Vector of 500.fill,105736,3150,0,0,10485760
+All.nesterov-linalg.Vector of 500.scale,468191,11334,0,0,10485760
+All.nesterov-linalg.Vector of 500.axpy,318474,29990,0,0,10485760
+All.nesterov-linalg.Vector of 500.dot,587497,53618,0,0,10485760
+All.nesterov-linalg.Vector of 500.norm1,594834,59084,0,0,10485760
+All.nesterov-linalg.Vector of 500.norm2,589330,43744,0,0,10485760
+"All.nesterov-linalg.Vector of 500.norm2, whose square overflows",1524949,128634,0,0,10485760
+All.nesterov-linalg.Vector of 500.normInf,275928,5372,0,0,10485760
+All.nesterov-linalg.Vector of 500.allFinite,452483,34298,0,0,10485760

@@ -109,6 +109,15 @@ nonFinite =
               reduced norm2 norm2 xs kept,
               reduced normInf normInf xs kept
             ],
+    -- BLAS may skip the work for a factor of 0, which would hide it.
+    testProperty "a factor of 0 does not hide it" $ \(Spoiled _ xs) ->
+      withVec (V.fromList xs) $ \x ->
+        conjoin
+          [ counterexample "scale" $ any isNaN (onOne xs (scale 0)),
+            counterexample "axpy" $
+              any isNaN (toList' (runST (new (dim x) >>= \y -> axpy 0 x y >> freeze y))),
+            counterexample "dot" $ isNaN (runST (new (dim x) >>= dot x))
+          ],
     testCase "isFinite" $
       map isFinite [0, largest, -largest, smallest, infinity, -infinity, nan]
         @?= [True, True, True, True, False, False, False]

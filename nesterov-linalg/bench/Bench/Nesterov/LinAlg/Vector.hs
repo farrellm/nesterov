@@ -8,13 +8,17 @@ import Test.Tasty.Bench (Benchmark, bench, bgroup, env, whnfIO)
 
 -- | The benchmark tree. The updates are repeated on one vector, so they are
 -- chosen to keep its elements away from infinities and subnormal numbers.
+--
+-- The vectors are short because the allocation gate's slack grows with the time
+-- a benchmark takes (@scripts/check-allocation.py@). From about 4 µs it is 16
+-- bytes, and a kernel that returns its result in a box would pass.
 benchmarks :: Benchmark
 benchmarks =
-  withVec (V.generate 10000 (\i -> fromIntegral (i `mod` 7) - 3)) $ \x ->
+  withVec (V.generate 500 (\i -> fromIntegral (i `mod` 7) - 3)) $ \x ->
     withVec (V.map (* 1e200) (toVector x)) $ \large ->
       env (stToIO (Operand <$> thaw x)) $ \ ~(Operand y) ->
         bgroup
-          "Vector of 10000"
+          "Vector of 500"
           [ bench "copy" $ whnfIO (stToIO (copy x y)),
             bench "fill" $ whnfIO (stToIO (fill 1 y)),
             bench "scale" $ whnfIO (stToIO (scale (-1) y)),

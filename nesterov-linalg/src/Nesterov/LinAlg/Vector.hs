@@ -2,11 +2,12 @@
 -- iteration is made of (DESIGN.md §4.1, §4.6).
 --
 -- A vector's type carries a tag @n@ for its dimension, so operands of different
--- dimensions do not type-check, and no operation here checks a length. Tags
--- come from 'withDim' and 'withVec'; 'sized' is where a length is checked.
+-- dimensions do not type-check, and no operation here can fail on a length.
+-- Tags come from 'withDim' and 'withVec'; 'sized' is where a length is checked.
 --
--- The operations run in 'ST', write into a vector the caller gives them, and
--- allocate nothing. An operand that is only read can be a t'Vec' or an t'MVec'
+-- The updates and reductions run in 'ST' and allocate nothing: an update writes
+-- into a vector the caller gives it. Only 'new', 'thaw' and 'freeze' allocate.
+-- An operand that is only read can be a t'Vec' or an t'MVec'
 -- ('Source'), and may be the one that is written. Sums are taken in index
 -- order, so a result is the same bits every time.
 --
