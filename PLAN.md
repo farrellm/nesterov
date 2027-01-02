@@ -167,8 +167,7 @@ Exit: §16.1 passes; the numeric LDLᵀ is within 2× of QDLDL on the benchmark 
 - The non-finite check of §4.6 rule 5.
 - Properties against list implementations. Benchmarks; each allocates nothing.
 - These are the first `tasty-quickcheck` properties, so CI's test step gains the fixed seed of §16.
-  It is an environment variable (DESIGN §2.8 step 2), which the suites without properties ignore;
-  tasty rejects `--quickcheck-replay` in them.
+  It is an environment variable, for the reason in DESIGN §2.8 step 2.
 
 ### M1.2 Sparse matrices
 

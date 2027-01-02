@@ -27,9 +27,7 @@ env:
   DOCTEST_VERSION: "0.25.0"
   # The same flags on every cabal command, so no step reconfigures the build.
   CABAL_FLAGS: --enable-tests --enable-benchmarks --ghc-options=-Werror
-  # The fixed seed of §16. tasty reads its options from TASTY_* too, and a suite
-  # without QuickCheck properties ignores this one, where it would reject
-  # --quickcheck-replay.
+  # The fixed seed of §16, as a variable and not an option (§2.8 step 2).
   TASTY_QUICKCHECK_REPLAY: "20261115"
 
 jobs:

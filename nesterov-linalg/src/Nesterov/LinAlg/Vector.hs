@@ -128,11 +128,7 @@ copy x (MVec y) = MV.move y x'
 
 -- | @fill α x@ sets every element of @x@ to @α@.
 fill :: Double -> MVec s n -> ST s ()
-fill a (MVec x) = MV.set x a
-
--- | @scale α x@ is @x ← αx@.
-scale :: Double -> MVec s n -> ST s ()
-scale = scaleLoop
+fill !a (MVec x) = MV.set x a
 
 -- | @axpy α x y@ is @y ← αx + y@.
 axpy :: (Source s v) => Double -> v n -> MVec s n -> ST s ()

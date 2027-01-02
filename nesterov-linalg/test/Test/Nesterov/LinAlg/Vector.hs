@@ -39,13 +39,13 @@ dimensions =
 updates :: [TestTree]
 updates =
   [ testProperty "copy" $ \(Pairs ps) ->
-      onPairs ps copy copy (map fst ps),
+      onPairs ps copy (map fst ps),
     testProperty "fill" $ \(Values xs) (Value a) ->
       onOne xs (fill a) === map (const a) xs,
     testProperty "scale" $ \(Values xs) (Value a) ->
       onOne xs (scale a) === map (a *) xs,
     testProperty "axpy" $ \(Pairs ps) (Value a) ->
-      onPairs ps (axpy a) (axpy a) [a * x + y | (x, y) <- ps],
+      onPairs ps (axpy a) [a * x + y | (x, y) <- ps],
     testProperty "axpy onto its own operand" $ \(Values xs) (Value a) ->
       onOne xs (\x -> axpy a x x) === [a * x + x | x <- xs],
     testProperty "copy onto its own operand" $ \(Values xs) ->
@@ -59,35 +59,27 @@ reductions =
   [ testProperty "dot" $ \(Pairs ps) ->
       let (xs, ys) = unzip ps
           expected = foldl' (+) 0 (zipWith (*) xs ys)
-       in withVec (V.fromList xs) $ \x ->
-            case sized (dim x) (V.fromList ys) of
-              Nothing -> counterexample "unequal lengths" False
-              Just y ->
-                conjoin
-                  [ runST (dot x y) === expected,
-                    runST (thaw y >>= dot x) === expected,
-                    runST (thaw x >>= \x' -> dot x' y) === expected,
-                    runST (bindBoth (thaw x) (thaw y) dot) === expected
-                  ],
+       in withPairs ps $ \x y ->
+            conjoin
+              [ runST (dot x y) === expected,
+                runST (thaw y >>= dot x) === expected,
+                runST (thaw x >>= \x' -> dot x' y) === expected,
+                runST (join (dot <$> thaw x <*> thaw y)) === expected
+              ],
     testProperty "norm1" $ \(Values xs) ->
-      reduced norm1 norm1 xs (=== foldl' (+) 0 (map abs xs)),
+      reduced norm1 xs (=== foldl' (+) 0 (map abs xs)),
     testProperty "norm2" $ \(Values xs) ->
-      reduced norm2 norm2 xs (`isNorm2Of` xs),
+      reduced norm2 xs (`isNorm2Of` xs),
     testProperty "normInf" $ \(Values xs) ->
-      reduced normInf normInf xs (=== foldl' max 0 (map abs xs))
+      reduced normInf xs (=== foldl' max 0 (map abs xs))
   ]
-  where
-    bindBoth a b f = do
-      x <- a
-      y <- b
-      f x y
 
 extremes :: [TestTree]
 extremes =
   [ testProperty "where the squares overflow or underflow" $ \(Values xs) ->
       forAll (elements [-1074, -1060, -600, -520, -485, -480, 500, 511, 600, 940]) $ \k ->
         let ys = map (scaleFloat k) xs
-         in reduced norm2 norm2 ys (`isNorm2Of` ys),
+         in reduced norm2 ys (`isNorm2Of` ys),
     testCase "the largest number" $
       norm2Of [largest] @?= largest,
     testCase "the smallest number" $
@@ -99,15 +91,15 @@ extremes =
 nonFinite :: [TestTree]
 nonFinite =
   [ testProperty "allFinite" $ \(Values xs) ->
-      reduced allFinite allFinite xs (=== True),
+      reduced allFinite xs (=== True),
     testProperty "allFinite finds one anywhere" $ \(Spoiled bad xs) ->
-      counterexample (show bad) $ reduced allFinite allFinite xs (=== False),
+      counterexample (show bad) $ reduced allFinite xs (=== False),
     testProperty "the norms keep it" $ \(Spoiled bad xs) ->
       let kept r = counterexample (show r) (if isNaN bad then isNaN r else r == infinity)
        in conjoin
-            [ reduced norm1 norm1 xs kept,
-              reduced norm2 norm2 xs kept,
-              reduced normInf normInf xs kept
+            [ reduced norm1 xs kept,
+              reduced norm2 xs kept,
+              reduced normInf xs kept
             ],
     -- BLAS may skip the work for a factor of 0, which would hide it.
     testProperty "a factor of 0 does not hide it" $ \(Spoiled _ xs) ->
@@ -123,39 +115,44 @@ nonFinite =
         @?= [True, True, True, True, False, False, False]
   ]
 
+-- | The elements of a copy of a vector, after an update.
+updated :: Vec n -> (forall s. MVec s n -> ST s ()) -> [Double]
+updated y f = toList' (runST (thaw y >>= \y' -> f y' >> freeze y'))
+
 -- | A list after an update in place.
 onOne :: [Double] -> (forall s n. MVec s n -> ST s ()) -> [Double]
-onOne xs f = withVec (V.fromList xs) $ \x -> toList' (runST (thaw x >>= \y -> f y >> freeze y))
+onOne xs f = withVec (V.fromList xs) $ \x -> updated x f
+
+-- | The pairs' firsts and seconds, as vectors of one dimension.
+withPairs :: [(Double, Double)] -> (forall n. Vec n -> Vec n -> Property) -> Property
+withPairs ps k =
+  withVec (V.fromList (map fst ps)) $ \x ->
+    maybe (counterexample "unequal lengths" False) (k x) (sized (dim x) (V.fromList (map snd ps)))
 
 -- | Whether an update of each pair's second by its first gives the list, with
 -- the first immutable and mutable.
 onPairs ::
   [(Double, Double)] ->
-  (forall s n. Vec n -> MVec s n -> ST s ()) ->
-  (forall s n. MVec s n -> MVec s n -> ST s ()) ->
+  (forall s n v. (Source s v) => v n -> MVec s n -> ST s ()) ->
   [Double] ->
   Property
-onPairs ps f g expected =
-  withVec (V.fromList (map fst ps)) $ \x ->
-    case sized (dim x) (V.fromList (map snd ps)) of
-      Nothing -> counterexample "unequal lengths" False
-      Just y ->
-        conjoin
-          [ toList' (runST (thaw y >>= \y' -> f x y' >> freeze y')) === expected,
-            toList' (runST (thaw x >>= \x' -> thaw y >>= \y' -> g x' y' >> freeze y')) === expected
-          ]
+onPairs ps f expected =
+  withPairs ps $ \x y ->
+    conjoin
+      [ updated y (f x) === expected,
+        updated y (\y' -> thaw x >>= \x' -> f x' y') === expected
+      ]
 
 -- | Whether a reduction's result is as expected, of an immutable vector and a
 -- mutable one.
 reduced ::
-  (forall s n. Vec n -> ST s a) ->
-  (forall s n. MVec s n -> ST s a) ->
+  (forall s n v. (Source s v) => v n -> ST s a) ->
   [Double] ->
   (a -> Property) ->
   Property
-reduced f g xs expected =
+reduced f xs expected =
   withVec (V.fromList xs) $ \x ->
-    conjoin [expected (runST (f x)), expected (runST (thaw x >>= g))]
+    conjoin [expected (runST (f x)), expected (runST (thaw x >>= f))]
 
 norm2Of :: [Double] -> Double
 norm2Of xs = withVec (V.fromList xs) (\x -> runST (norm2 x))

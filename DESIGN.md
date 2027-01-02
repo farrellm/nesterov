@@ -728,7 +728,7 @@ is a dependency.
   untagged `MVector s Double` of an `MVec s n`, which `toMVector` returns without a copy.
 - **An operand that is only read** may be immutable (problem data) or mutable (an iterate). A class
   with those two instances turns either into one read-only view before the loop, so each kernel is
-  written and compiled once, and no dictionary reaches a loop (§4.6 rule 3).
+  written once, and no dictionary reaches a loop (§4.6 rule 3).
 - **Linear operators.** `LinOp` is a record of `apply`, `applyTranspose` and dimensions, in `ST`,
   writing into a caller's buffer. CSC matrices, scaled matrices and user-supplied operators are all
   `LinOp`s, which is what the matrix-free solvers take (§8.2, §8.3).
