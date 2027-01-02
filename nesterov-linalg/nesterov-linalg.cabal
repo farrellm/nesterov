@@ -42,6 +42,8 @@ library
   exposed-modules:
     Nesterov.LinAlg
     Nesterov.LinAlg.Index
+    Nesterov.LinAlg.Internal.Vector
+    Nesterov.LinAlg.Vector
 
   other-modules:    Paths_nesterov_linalg
   autogen-modules:  Paths_nesterov_linalg
@@ -74,6 +76,7 @@ test-suite nesterov-linalg-test
   other-modules:
     Test.Nesterov.LinAlg
     Test.Nesterov.LinAlg.Index
+    Test.Nesterov.LinAlg.Vector
 
   build-depends:
     , base ^>=4.21.2.0
@@ -81,6 +84,7 @@ test-suite nesterov-linalg-test
     , nesterov-prelude
     , tasty ^>=1.5
     , tasty-hunit ^>=0.10.2
+    , tasty-quickcheck ^>=0.11.1
     , vector
 
   mixins:
@@ -98,6 +102,7 @@ benchmark nesterov-linalg-micro
   other-modules:
     Bench.Nesterov.LinAlg
     Bench.Nesterov.LinAlg.Index
+    Bench.Nesterov.LinAlg.Vector
 
   ghc-options:      -O2 -with-rtsopts=-T
   build-depends:

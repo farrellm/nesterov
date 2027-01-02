@@ -6,7 +6,7 @@ updates `DESIGN.md` in the same commit if it changes a decision (§2.9). Section
 to DESIGN.md. Steps are numbered `M<n>.<k>` and are in dependency order within a milestone. A step
 marked *(may split)* is expected to review as two PRs; where to cut is stated.
 
-M0 is done, and M1.1 is next.
+M0 and M1.1 are done, and M1.2 is next.
 
 ## Tracks
 
@@ -160,14 +160,15 @@ Exit: CI green on an empty-but-wired tree (§18).
 
 Exit: §16.1 passes; the numeric LDLᵀ is within 2× of QDLDL on the benchmark matrices (§18).
 
-### M1.1 Vectors
+### M1.1 Vectors (done)
 
 - `Nesterov.LinAlg.Vector`: `axpy`, `dot`, scaling, the 1-, 2- and ∞-norms, copies and fills, over
   `Storable` vectors and their mutable forms in `ST` (D8), with phantom dimension tags (§4.1).
 - The non-finite check of §4.6 rule 5.
 - Properties against list implementations. Benchmarks; each allocates nothing.
-- These are the first `tasty-quickcheck` properties, so CI's test step gains the fixed seed of §16,
-  given only to the suites that have properties: tasty rejects `--quickcheck-replay` in the others.
+- These are the first `tasty-quickcheck` properties, so CI's test step gains the fixed seed of §16.
+  It is an environment variable (DESIGN §2.8 step 2), which the suites without properties ignore;
+  tasty rejects `--quickcheck-replay` in them.
 
 ### M1.2 Sparse matrices
 

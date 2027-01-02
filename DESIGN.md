@@ -382,7 +382,9 @@ By module name, across packages:
 `.github/workflows/ci.yml`, canopy's structure, one GHC:
 
 1. `cabal build all --enable-tests --enable-benchmarks --ghc-options=-Werror`
-2. `cabal test all` for every suite, then again with `--project-file=cabal.project.checked` (§2.7)
+2. `cabal test all` for every suite, then again with `--project-file=cabal.project.checked` (§2.7).
+   Both runs set `TASTY_QUICKCHECK_REPLAY`, the fixed seed of §16: a suite without QuickCheck
+   properties ignores the variable, where it would reject the option `--quickcheck-replay`
 3. doctests for `nesterov-linalg`, `nesterov`, `nesterov-model` and `nesterov-blackbox`
 4. The should-not-compile fixtures of the modelling language (`scripts/check-dcp-rejects.sh`, §16.5)
 5. `hlint`, `lint/check-layering.sh`, `scripts/check-common-stanzas.sh`, and
@@ -720,6 +722,12 @@ is a dependency.
 - **Dimensions are phantom indices where it is cheap** (§15.3): `Csc r c`, `Vec n`, with `r`, `c`
   and `n` type-level tags introduced by a rank-2 `withProblem`, so that `A x` with a wrong-length `x`
   is a type error inside the library. The public API is untagged and validated once (§5.1).
+  `nesterov-linalg` knows no problems, so it introduces a tag from a length (`withDim`, `withVec`)
+  and checks a vector's length against one (`sized`); `withProblem` is built on those. The tags'
+  role is nominal, so `coerce` does not change one.
+- **An operand that is only read** may be immutable (problem data) or mutable (an iterate). A class
+  with those two instances turns either into one read-only view before the loop, so each kernel is
+  written and compiled once, and no dictionary reaches a loop (§4.6 rule 3).
 - **Linear operators.** `LinOp` is a record of `apply`, `applyTranspose` and dimensions, in `ST`,
   writing into a caller's buffer. CSC matrices, scaled matrices and user-supplied operators are all
   `LinOp`s, which is what the matrix-free solvers take (§8.2, §8.3).

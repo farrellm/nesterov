@@ -9,4 +9,13 @@ Krylov methods. It knows nothing of optimization problems. §4.6 has the rules f
 A kernel's internal assertions are `assert` from `Control.Exception`, which only the checked build
 runs.
 
-Beyond that, M0 is a skeleton (`version`, `components`). The kernels arrive in M1.
+`Nesterov.LinAlg.Vector` is the API of the vectors, and `Nesterov.LinAlg.Internal.Vector` their
+representation and loops. A kernel takes what it only reads as a `View`, through `Source` (§4.1). Its
+benchmark's baseline row must be 0 bytes, and these made one allocate:
+
+- a scalar result returned lazily: use `pure $!`
+- a floating-point literal with an exponent beyond about 100, which GHC builds from a `Rational` at run
+  time: name it at the top level, `NOINLINE`
+
+The other kernels arrive in the rest of M1. `Nesterov.LinAlg` is still M0's skeleton (`version`,
+`components`).
