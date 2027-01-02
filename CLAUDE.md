@@ -1,7 +1,7 @@
 # nesterov
 
 An optimization library in Haskell with a convex core. **M0 (infrastructure) is done, and M1
-(kernels) is next** ([`PLAN.md`](./PLAN.md)). [`DESIGN.md`](./DESIGN.md) is the architecture and is ahead of the code.
+(kernels) is under way** ([`PLAN.md`](./PLAN.md)). [`DESIGN.md`](./DESIGN.md) is the architecture and is ahead of the code.
 Where the two disagree, the design is the intent and the code is behind. Conventions are canopy's
 (`../canopy`) on purpose (§2, D11).
 
@@ -59,6 +59,7 @@ from the root:
 - Build: `cabal build all --enable-tests --enable-benchmarks --ghc-options=-Werror`
 - Test: `cabal test all`, then the checked build, which has its own build directory:
   `cabal test all --project-file=cabal.project.checked --builddir=dist-checked`
+- CI's QuickCheck seed: set `TASTY_QUICKCHECK_REPLAY` to the value in `.github/workflows/ci.yml`.
 - Regression corpus alone (`nesterov/test/corpus/`, §16.3; the test commands include it):
   `cabal test nesterov-corpus --test-show-details=direct`
 - Doctest, one library at a time (`nesterov-linalg`, `nesterov`, `nesterov-model`,

@@ -14,7 +14,7 @@ Around that core, the design adds:
   may be noisy or expensive: Nelder–Mead, BOBYQA, COBYLA, CMA-ES, differential evolution and
   Bayesian optimization. The methods work by ask and tell, so the caller runs the evaluations.
 
-**Status: M0, infrastructure, is done, and the kernels (M1) are next.** The seven packages exist
+**Status: M0, infrastructure, is done, and the kernels (M1) are under way.** The seven packages exist
 and are wired, and there is no solver yet. [`DESIGN.md`](./DESIGN.md) is the architecture, and
 [`PLAN.md`](./PLAN.md) breaks its milestones into steps and records which are done.
 

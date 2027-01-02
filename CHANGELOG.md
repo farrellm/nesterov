@@ -4,6 +4,13 @@ Written as changes land, not at release (DESIGN.md §2.9).
 
 ## Unreleased
 
+### M1: kernels
+
+- Vectors (M1.1): `Nesterov.LinAlg.Vector` has immutable and mutable vectors whose types carry their
+  dimension, and `copy`, `fill`, `scale`, `axpy`, `dot`, the 1-, 2- and ∞-norms, and the check for
+  non-finite values, none of which allocates. The 2-norm does not overflow or underflow unless the norm
+  itself does. CI runs the test suites with a fixed QuickCheck seed (DESIGN.md §2.8 step 2).
+
 ### M0: infrastructure
 
 - The skeleton (M0.1): seven packages under one `cabal.project`, each a stub module and a smoke test,

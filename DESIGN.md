@@ -382,7 +382,9 @@ By module name, across packages:
 `.github/workflows/ci.yml`, canopy's structure, one GHC:
 
 1. `cabal build all --enable-tests --enable-benchmarks --ghc-options=-Werror`
-2. `cabal test all` for every suite, then again with `--project-file=cabal.project.checked` (§2.7)
+2. `cabal test all` for every suite, then again with `--project-file=cabal.project.checked` (§2.7).
+   Both runs set `TASTY_QUICKCHECK_REPLAY`, the fixed seed of §16: a suite without QuickCheck
+   properties ignores the variable, where it would reject the option `--quickcheck-replay`
 3. doctests for `nesterov-linalg`, `nesterov`, `nesterov-model` and `nesterov-blackbox`
 4. The should-not-compile fixtures of the modelling language (`scripts/check-dcp-rejects.sh`, §16.5)
 5. `hlint`, `lint/check-layering.sh`, `scripts/check-common-stanzas.sh`, and
@@ -720,6 +722,13 @@ is a dependency.
 - **Dimensions are phantom indices where it is cheap** (§15.3): `Csc r c`, `Vec n`, with `r`, `c`
   and `n` type-level tags introduced by a rank-2 `withProblem`, so that `A x` with a wrong-length `x`
   is a type error inside the library. The public API is untagged and validated once (§5.1).
+  `nesterov-linalg` knows no problems, so it introduces a tag from a length (`withDim`, `withVec`)
+  and checks a vector's length against one (`sized`); `withProblem` is built on those. The tags'
+  role is nominal, so `coerce` does not change one. A user's oracle (§5.2, §14.2) is given the
+  untagged `MVector s Double` of an `MVec s n`, which `toMVector` returns without a copy.
+- **An operand that is only read** may be immutable (problem data) or mutable (an iterate). A class
+  with those two instances turns either into one read-only view before the loop, so each kernel is
+  written once, and no dictionary reaches a loop (§4.6 rule 3).
 - **Linear operators.** `LinOp` is a record of `apply`, `applyTranspose` and dimensions, in `ST`,
   writing into a caller's buffer. CSC matrices, scaled matrices and user-supplied operators are all
   `LinOp`s, which is what the matrix-free solvers take (§8.2, §8.3).
@@ -1015,8 +1024,8 @@ fixes the signs: `lp` with `x ≥ 0` and a `Box` row built by hand with `a = +1`
 ```haskell
 data Smooth = Smooth
   { dim       :: Int
-  , value     :: forall s. MVec s -> ST s (Eval Double)           -- f(x), for line-search trials
-  , valueGrad :: forall s. MVec s -> MVec s -> ST s (Eval Double) -- x, gradient out; returns f(x)
+  , value     :: forall s. MVector s Double -> ST s (Eval Double)                     -- f(x), for line-search trials
+  , valueGrad :: forall s. MVector s Double -> MVector s Double -> ST s (Eval Double) -- x, gradient out; returns f(x)
   , hessian   :: Maybe HessianOracle             -- explicit, or Hessian-vector products
   }
 
@@ -2604,10 +2613,10 @@ data Nonlinear = Nonlinear
   , lower, upper :: Vector Double                                   -- variable bounds, ±∞
   , rowLower, rowUpper :: Vector Double                             -- l ≤ c(x) ≤ u, ±∞
   , sense       :: Sense                                            -- as §5.1: Maximize if f is negated
-  , objective   :: forall s. MVec s -> ST s (Eval Double)           -- f(x), minimized
-  , gradient    :: forall s. MVec s -> MVec s -> ST s (Eval Double) -- x, ∇f out; returns f(x)
-  , constraints :: forall s. MVec s -> MVec s -> ST s (Eval ())     -- x, c(x) out (rows)
-  , jacValues   :: forall s. MVec s -> MVec s -> ST s (Eval ())     -- x, J's values out (nnz)
+  , objective   :: forall s. MVector s Double -> ST s (Eval Double)                     -- f(x), minimized
+  , gradient    :: forall s. MVector s Double -> MVector s Double -> ST s (Eval Double) -- x, ∇f out; returns f(x)
+  , constraints :: forall s. MVector s Double -> MVector s Double -> ST s (Eval ())     -- x, c(x) out (rows)
+  , jacValues   :: forall s. MVector s Double -> MVector s Double -> ST s (Eval ())     -- x, J's values out (nnz)
   , jacobian    :: Pattern
   , hessian     :: Maybe LagrangianHessian                          -- pattern and values of ∇²L, or none
   , structure   :: NLStructure  -- the user's declarations: linear rows (A, b), convex f; none by default
@@ -2617,8 +2626,8 @@ data Nonlinear = Nonlinear
 data Residuals = Residuals
   { dim, residuals :: Int
   , lower, upper :: Vector Double                                   -- variable bounds, ±∞
-  , residual    :: forall s. MVec s -> MVec s -> ST s (Eval ())     -- x, r(x) out
-  , jacValues   :: forall s. MVec s -> MVec s -> ST s (Eval ())     -- x, J's values out (nnz)
+  , residual    :: forall s. MVector s Double -> MVector s Double -> ST s (Eval ()) -- x, r(x) out
+  , jacValues   :: forall s. MVector s Double -> MVector s Double -> ST s (Eval ()) -- x, J's values out (nnz)
   , jacobian    :: Pattern
   , loss        :: Loss              -- Squared, Huber δ, Cauchy, SoftL1, Arctan, or a user's ρ, ρ', ρ''
   }
@@ -3375,7 +3384,7 @@ problems read directly. MINLPLib distributes `.nl` files, so the global sets nee
 | :--- | :--- | :--- |
 | 15.1 | Scaled and original quantities are never mixed; a solver's claim cannot be returned without being mapped back | A phantom `space` index on `Problem`, `Claim` and vectors; `enter` and `leave` are the only functions between spaces, and `leave` runs every `backward` of the stack it is given (§6.5) |
 | 15.2 | An `Outcome` is always verified | Its data constructors are in `Nesterov.Outcome.Internal`, imported only by `Nesterov.Verify` and by `Nesterov.Outcome` (which defines the read-only synonyms and exports no constructor), and `verify` is the only function that makes one with a point or a certificate (§6.6); `refused` makes the point-free `Refused` (§5.4). Everyone else matches on unidirectional pattern synonyms exported from `Nesterov.Outcome`, which can read an outcome but not build one, so `Measures` taken from one outcome cannot be put into another. The same holds for `LocalOutcome` and `MixedOutcome` (§14.4, §13.3), which `Nesterov.Verify` builds from a claim or a search log (`verifyMixed`, `unsolved`). The `Report` is not evidence and is not part of an outcome; front ends return it beside one, in a `Result` (§5.4) (§2.6 rules 2, 4) |
-| 15.3 | Dimensions agree inside the library | Phantom dimension tags introduced by one rank-2 function after validation (§4.1) |
+| 15.3 | Dimensions agree inside the library | Phantom dimension tags introduced only by rank-2 functions, from a length (`withDim`, `withVec`) or a validated problem (`withProblem`) (§4.1) |
 | 15.4 | Row and column indices are not confused, nor original and presolved indices | Newtypes per index space |
 | 15.5 | A `Problem` is well-formed | Parse, don't validate: `mkProblem` is the only constructor (§5.1) |
 | 15.6 | No thunks in iterates or workspaces | `StrictData` in every record-defining module; unboxed arrays. The exceptions, marked lazy, are `Problem`'s `convex` and the two fields of its `ConvexityTest` (§5.1) |
